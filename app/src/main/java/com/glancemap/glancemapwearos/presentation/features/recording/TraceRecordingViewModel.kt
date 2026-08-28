@@ -188,6 +188,7 @@ class TraceRecordingViewModel(
     private val recordingPointCaptureExpectation = RecordingPointCaptureExpectation()
     private val recordingProgressVibrationTracker = RecordingProgressVibrationTracker()
     private var recordingProgressVibrationTimeJob: Job? = null
+    private var lastDraftPersistElapsedMs = Long.MIN_VALUE
     private val draftPersistMutex = Mutex()
     private var pendingDraftPersistJob: Job? = null
     private var lastDraftPersistElapsedMs = Long.MIN_VALUE
@@ -493,6 +494,7 @@ class TraceRecordingViewModel(
             )
         recordingProgressVibrationTracker.start(recordingProgressVibrationSettings)
         syncRecordingProgressVibrationTimer()
+        heartRateAlertTracker.start(heartRateAlertSettings)
         DebugTelemetry.log(
             "TraceRecording",
             "event=start sampleIntervalSeconds=$sampleIntervalSeconds elevationSource=$recordingElevationSource " +
@@ -1335,6 +1337,14 @@ class TraceRecordingViewModel(
                 "activeDurationMs=${recordingActiveDurationMillis(state, nowMillis)} " +
                 "vibratorAvailable=$vibrated",
         )
+        // TTS: speak recording progress milestones aloud.
+        val spokenText = recordingProgressSpokenText(triggers, recordingProgressVibrationSettings)
+        if (spokenText.isNotBlank()) {
+            RecordingGuidanceVoice.speak(runtimeDependencies.applicationContext!!, spokenText)
+        }
+    }
+
+    private fun syncRecordingProgressVibrationTimer() {
         // TTS: speak recording progress milestones aloud.
         val spokenText = recordingProgressSpokenText(triggers, recordingProgressVibrationSettings)
         if (spokenText.isNotBlank()) {
@@ -2730,6 +2740,11 @@ class TraceRecordingViewModel(
     private fun recordingActivityProfile(): String = _uiState.value.activityProfile
 
     private fun effectiveSampleIntervalSeconds(): Int = sampleIntervalSeconds.takeIf { it > 0 } ?: SettingsRepository.DEFAULT_RECORDING_SAMPLE_INTERVAL_SECONDS
+
+    override fun onCleared() {
+        RecordingGuidanceVoice.shutdown()
+        super.onCleared()
+    }
 }
 
 private fun RecordingDashboardSnapshot.toRecordedTraceSummary(
