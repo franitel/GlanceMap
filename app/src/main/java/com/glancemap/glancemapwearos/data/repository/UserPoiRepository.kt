@@ -1,6 +1,7 @@
 package com.glancemap.glancemapwearos.data.repository
 
 import android.content.Context
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -180,5 +181,5 @@ class UserPoiRepository(
         }
 
     private val storeFile: File
-        get() = File(context.getDir("user_poi", Context.MODE_PRIVATE), STORE_FILE_NAME)
+        get() = File(WatchStorageDirs.userPoiDir(context), STORE_FILE_NAME)
 }

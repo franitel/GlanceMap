@@ -121,6 +121,12 @@ interface SettingsRepository {
         const val DEFAULT_CYCLING_WHEEL_CIRCUMFERENCE_METERS = 2.105f
         const val MIN_CYCLING_WHEEL_CIRCUMFERENCE_METERS = 1.0f
         const val MAX_CYCLING_WHEEL_CIRCUMFERENCE_METERS = 2.5f
+        const val MIN_HEART_RATE_ALERT_BPM = 40
+        const val MAX_HEART_RATE_ALERT_BPM = 220
+        const val DEFAULT_HEART_RATE_ALERT_HIGH_ENABLED = false
+        const val DEFAULT_HEART_RATE_ALERT_HIGH_BPM = 160
+        const val DEFAULT_HEART_RATE_ALERT_LOW_ENABLED = false
+        const val DEFAULT_HEART_RATE_ALERT_LOW_BPM = 60
         val DEFAULT_RECORDING_DASHBOARD_METRICS =
             listOf(
                 RECORDING_METRIC_DISTANCE,
@@ -366,6 +372,16 @@ interface SettingsRepository {
     val recordingHeartRateSource: Flow<String>
 
     suspend fun setRecordingHeartRateSource(source: String)
+
+    val heartRateAlertSettings: Flow<HeartRateAlertSettings>
+
+    suspend fun setHeartRateAlertHighEnabled(enabled: Boolean)
+
+    suspend fun setHeartRateAlertHighBpm(highBpm: Int)
+
+    suspend fun setHeartRateAlertLowEnabled(enabled: Boolean)
+
+    suspend fun setHeartRateAlertLowBpm(lowBpm: Int)
 
     val recordingCadenceSource: Flow<String>
 

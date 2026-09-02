@@ -3,6 +3,7 @@ package com.glancemap.glancemapwearos.data.repository
 import android.content.Context
 import android.content.SharedPreferences
 import android.database.sqlite.SQLiteDatabase
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -13,7 +14,7 @@ import java.util.Locale
 class PoiRepositoryImpl(
     private val context: Context,
 ) : PoiRepository {
-    private val poiDir by lazy { context.getDir("poi", Context.MODE_PRIVATE) }
+    private val poiDir by lazy { WatchStorageDirs.poiDir(context) }
     private val poiFiles by lazy { PoiFileStorage(poiDir) }
     private val links by lazy { PoiGpxWaypointLinks(poiDir) }
 

@@ -3,6 +3,7 @@
 package com.glancemap.glancemapwearos.core.maps
 
 import android.content.Context
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import java.io.File
 import java.util.Locale
 
@@ -37,7 +38,7 @@ enum class DemSource(
 
     fun rootDir(context: Context): File =
         context.getExternalFilesDir(rootDirName)
-            ?: File(context.getDir("maps", Context.MODE_PRIVATE), rootDirName)
+            ?: File(WatchStorageDirs.mapsDir(context), rootDirName)
 
     fun folderForTile(tileId: String): String = tileId.uppercase(Locale.ROOT).substring(0, 3)
 

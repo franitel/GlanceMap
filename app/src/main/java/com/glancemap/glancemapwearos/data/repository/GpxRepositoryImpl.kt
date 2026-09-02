@@ -2,6 +2,7 @@ package com.glancemap.glancemapwearos.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import com.glancemap.glancemapwearos.data.repository.internal.AtomicStreamWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -14,7 +15,7 @@ import java.io.InputStream
 class GpxRepositoryImpl(
     private val context: Context,
 ) {
-    private val gpxDir by lazy { context.getDir("gpx", Context.MODE_PRIVATE) }
+    private val gpxDir by lazy { WatchStorageDirs.gpxDir(context) }
 
     private val prefs: SharedPreferences by lazy {
         context.getSharedPreferences("gpx_metadata", Context.MODE_PRIVATE)

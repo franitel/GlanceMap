@@ -46,7 +46,6 @@ import com.glancemap.glancemapwearos.presentation.features.download.DownloadSett
 import com.glancemap.glancemapwearos.presentation.features.gpx.GpxScreen
 import com.glancemap.glancemapwearos.presentation.features.home.MainScreen
 import com.glancemap.glancemapwearos.presentation.features.maps.MapsScreen
-import com.glancemap.glancemapwearos.presentation.features.navigate.AmbientScreen
 import com.glancemap.glancemapwearos.presentation.features.navigate.NavigateScreen
 import com.glancemap.glancemapwearos.presentation.features.navigate.UI_RECORDING_START_REACQUIRE_SOURCE
 import com.glancemap.glancemapwearos.presentation.features.poi.PoiScreen
@@ -353,15 +352,8 @@ class MainActivity : ComponentActivity() {
                     recordingActionPromptRequestToken += 1L
                 }
 
-                if (isAmbient) {
-                    AmbientScreen(
-                        ambientTick = ambientTickMs,
-                        timeFormat = navigateTimeFormat,
-                        burnInProtectionRequired = burnInProtectionRequired,
-                        deviceHasLowBitAmbient = deviceHasLowBitAmbient,
-                    )
-                    return@GlanceMapTheme
-                }
+                // NOTE: AmbientScreen early-return removed so that raise-to-wake
+                // shows the last viewed screen (map or recording dashboard) instead of only the clock.
 
                 AppScaffold(
                     timeText = {},

@@ -61,15 +61,12 @@ internal object StalePartialTransferCleaner {
     private fun findPartialFiles(context: Context): List<File> {
         val roots =
             linkedSetOf<File>().apply {
-                add(context.getDir("gpx", Context.MODE_PRIVATE))
-                add(context.getDir("maps", Context.MODE_PRIVATE))
-                add(context.getDir("poi", Context.MODE_PRIVATE))
-                add(context.getDir("oam_downloads", Context.MODE_PRIVATE))
+                add(WatchStorageDirs.gpxDir(context))
+                add(WatchStorageDirs.mapsDir(context))
+                add(WatchStorageDirs.poiDir(context))
+                add(WatchStorageDirs.oamDownloadsDir(context))
                 add(routingSegmentsDir(context))
-                add(
-                    context.getExternalFilesDir(DEM_DIR_NAME)
-                        ?: File(context.getDir("maps", Context.MODE_PRIVATE), DEM_DIR_NAME),
-                )
+                add(WatchStorageDirs.demDir(context, DEM_DIR_NAME))
             }
 
         return buildList {

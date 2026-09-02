@@ -1,6 +1,7 @@
 package com.glancemap.glancemapwearos.data.repository
 
 import android.content.Context
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import com.glancemap.glancemapwearos.data.repository.internal.AtomicStreamWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,7 +11,7 @@ import java.io.InputStream
 class MapRepositoryImpl(
     private val context: Context,
 ) {
-    private val mapDir by lazy { context.getDir("maps", Context.MODE_PRIVATE) }
+    private val mapDir by lazy { WatchStorageDirs.mapsDir(context) }
 
     suspend fun listMapFiles(): List<File> =
         withContext(Dispatchers.IO) {

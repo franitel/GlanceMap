@@ -27,6 +27,7 @@ import com.glancemap.glancemapwearos.core.routing.routingSegmentPartFile
 import com.glancemap.glancemapwearos.core.routing.routingSegmentTargetFile
 import com.glancemap.glancemapwearos.core.routing.routingSegmentsDir
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import com.glancemap.glancemapwearos.data.repository.MapRepositoryImpl
 import com.glancemap.glancemapwearos.data.repository.PoiRepository
 import com.glancemap.glancemapwearos.data.repository.internal.AtomicStreamWriter
@@ -128,7 +129,7 @@ class OamBundleDownloader(
     private val poiRepository: PoiRepository,
     private val bundleStore: OamBundleStore = OamBundleStore(context),
 ) {
-    private val downloadDir: File by lazy { context.getDir("oam_downloads", Context.MODE_PRIVATE) }
+    private val downloadDir: File by lazy { WatchStorageDirs.oamDownloadsDir(context) }
     private val activeConnections = Collections.synchronizedSet(mutableSetOf<HttpURLConnection>())
     private val refugesInfoImporter by lazy {
         RefugesInfoPoiImporter(

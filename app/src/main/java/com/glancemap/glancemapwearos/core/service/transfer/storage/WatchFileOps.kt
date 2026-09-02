@@ -79,13 +79,13 @@ internal class WatchFileOps(
                 fileName.endsWith(".gpx", ignoreCase = true) -> container.gpxRepository.deleteGpxFile(fileName)
                 fileName.endsWith(".map", ignoreCase = true) -> {
                     val safeName = sanitizeFileName(fileName)
-                    val mapPath = File(app.getDir("maps", Context.MODE_PRIVATE), safeName).absolutePath
+                    val mapPath = WatchStorageDirs.mapFile(app, safeName).absolutePath
                     cleanupDemForMapPath(mapPath)
                     container.mapRepository.deleteMapFile(mapPath)
                 }
                 fileName.endsWith(".poi", ignoreCase = true) -> {
                     val safeName = sanitizeFileName(fileName)
-                    val poiPath = File(app.getDir("poi", Context.MODE_PRIVATE), safeName).absolutePath
+                    val poiPath = WatchStorageDirs.poiFile(app, safeName).absolutePath
                     container.poiRepository.deletePoiFile(poiPath)
                     container.syncManager.requestPoiSync()
                 }
@@ -359,17 +359,17 @@ internal class WatchFileOps(
         val safeName = sanitizeFileName(fileName)
         when {
             safeName.endsWith(".gpx", ignoreCase = true) -> {
-                val dir = app.getDir("gpx", Context.MODE_PRIVATE)
+                val dir = WatchStorageDirs.gpxDir(app)
                 container.gpxRepository.deleteGpxFile(File(dir, safeName).absolutePath)
             }
             safeName.endsWith(".map", ignoreCase = true) -> {
-                val dir = app.getDir("maps", Context.MODE_PRIVATE)
+                val dir = WatchStorageDirs.mapsDir(app)
                 val mapPath = File(dir, safeName).absolutePath
                 cleanupDemForMapPath(mapPath)
                 container.mapRepository.deleteMapFile(mapPath)
             }
             safeName.endsWith(".poi", ignoreCase = true) -> {
-                val dir = app.getDir("poi", Context.MODE_PRIVATE)
+                val dir = WatchStorageDirs.poiDir(app)
                 val poiPath = File(dir, safeName).absolutePath
                 container.poiRepository.deletePoiFile(poiPath)
                 container.syncManager.requestPoiSync()
@@ -432,9 +432,9 @@ internal class WatchFileOps(
 
     private fun targetFileForName(fileName: String): File? =
         when {
-            fileName.endsWith(".gpx", ignoreCase = true) -> File(app.getDir("gpx", Context.MODE_PRIVATE), fileName)
-            fileName.endsWith(".map", ignoreCase = true) -> File(app.getDir("maps", Context.MODE_PRIVATE), fileName)
-            fileName.endsWith(".poi", ignoreCase = true) -> File(app.getDir("poi", Context.MODE_PRIVATE), fileName)
+            fileName.endsWith(".gpx", ignoreCase = true) -> WatchStorageDirs.gpxFile(app, fileName)
+            fileName.endsWith(".map", ignoreCase = true) -> WatchStorageDirs.mapFile(app, fileName)
+            fileName.endsWith(".poi", ignoreCase = true) -> WatchStorageDirs.poiFile(app, fileName)
             isRoutingSegmentFileName(fileName) -> routingSegmentTargetFile(app.applicationContext, fileName)
             isDemFileName(fileName) -> demTargetFileForName(fileName)
             else -> null
@@ -443,16 +443,13 @@ internal class WatchFileOps(
     private fun partFileForName(fileName: String): File? =
         when {
             fileName.endsWith(".gpx", ignoreCase = true) -> {
-                val dir = app.getDir("gpx", Context.MODE_PRIVATE)
-                File(dir, ".$fileName.part")
+                File(WatchStorageDirs.gpxDir(app), ".$fileName.part")
             }
             fileName.endsWith(".map", ignoreCase = true) -> {
-                val dir = app.getDir("maps", Context.MODE_PRIVATE)
-                File(dir, ".$fileName.part")
+                File(WatchStorageDirs.mapsDir(app), ".$fileName.part")
             }
             fileName.endsWith(".poi", ignoreCase = true) -> {
-                val dir = app.getDir("poi", Context.MODE_PRIVATE)
-                File(dir, ".$fileName.part")
+                File(WatchStorageDirs.poiDir(app), ".$fileName.part")
             }
             isRoutingSegmentFileName(fileName) -> routingSegmentPartFile(app.applicationContext, fileName)
             isDemFileName(fileName) -> demPartFileForName(fileName)

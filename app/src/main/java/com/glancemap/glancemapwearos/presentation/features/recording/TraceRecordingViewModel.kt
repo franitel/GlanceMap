@@ -14,6 +14,8 @@ import com.glancemap.glancemapwearos.core.service.location.policy.LocationSource
 import com.glancemap.glancemapwearos.data.repository.GpxRepositoryImpl
 import com.glancemap.glancemapwearos.data.repository.RecordingProgressVibrationSettings
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
+import com.glancemap.glancemapwearos.data.repository.heartRateAlertHighBpmOptions
+import com.glancemap.glancemapwearos.data.repository.heartRateAlertLowBpmOptions
 import com.glancemap.glancemapwearos.presentation.SyncManager
 import com.glancemap.glancemapwearos.presentation.features.gpx.parseGpxData
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingDashboardSnapshot
@@ -124,6 +126,8 @@ class TraceRecordingViewModel(
     private var suppressedJitterDistanceMeters = 0.0
     private var latestSensorMetrics = RecordingSensorMetrics()
     private var heartRateSensorEventCount = 0
+    private val heartRateAlertTracker = HeartRateAlertTracker()
+    private var heartRateAlertSettings = com.glancemap.glancemapwearos.data.repository.HeartRateAlertSettings()
     private var stepSensorEventCount = 0
     private var cadenceSensorEventCount = 0
     private var pressureSensorEventCount = 0
@@ -196,6 +200,12 @@ class TraceRecordingViewModel(
                 recordingProgressVibrationSettings = nextSettings
                 rebaseRecordingProgressVibration(_uiState.value, System.currentTimeMillis())
                 syncRecordingProgressVibrationTimer()
+            }.launchIn(viewModelScope)
+        settingsRepository.heartRateAlertSettings
+            .onEach { nextSettings ->
+                if (heartRateAlertSettings == nextSettings) return@onEach
+                heartRateAlertSettings = nextSettings
+                heartRateAlertTracker.start(nextSettings)
             }.launchIn(viewModelScope)
         settingsRepository.recordingElevationSource
             .onEach { recordingElevationSource = it }
@@ -1116,6 +1126,20 @@ class TraceRecordingViewModel(
         val previousMetrics = latestSensorMetrics
         updateSensorEventTelemetry(previous = previousMetrics, next = metrics)
         latestSensorMetrics = metrics
+        // Heart rate alert: feed each sample and trigger alert if threshold crossed.
+        metrics.heartRateBpm?.let { bpm ->
+            val alertKind = heartRateAlertTracker.onHeartRate(bpm)
+            if (alertKind != null) {
+                vibrateHeartRateAlert(runtimeDependencies.applicationContext, alertKind)
+                beepHeartRateAlert(alertKind)
+                DebugTelemetry.log(
+                    "TraceRecording",
+                    "event=hr_alert kind=$alertKind bpm=$bpm " +
+                        "highEnabled=${heartRateAlertSettings.highEnabled} highBpm=${heartRateAlertSettings.highBpm} " +
+                        "lowEnabled=${heartRateAlertSettings.lowEnabled} lowBpm=${heartRateAlertSettings.lowBpm}",
+                )
+            }
+        }
         val integratedDistanceMeters = updateExternalSpeedIntegration(metrics)
         val externalDistanceUpdate =
             metrics.externalDistanceMeters?.let { distance ->
@@ -1237,6 +1261,11 @@ class TraceRecordingViewModel(
                 "activeDurationMs=${recordingActiveDurationMillis(state, nowMillis)} " +
                 "vibratorAvailable=$vibrated",
         )
+        // TTS: speak recording progress milestones aloud.
+        val spokenText = recordingProgressSpokenText(triggers, recordingProgressVibrationSettings)
+        if (spokenText.isNotBlank()) {
+            RecordingGuidanceVoice.speak(runtimeDependencies.applicationContext!!, spokenText)
+        }
     }
 
     private fun syncRecordingProgressVibrationTimer() {
