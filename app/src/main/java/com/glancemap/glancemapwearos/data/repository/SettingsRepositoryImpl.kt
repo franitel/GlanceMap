@@ -255,9 +255,10 @@ class SettingsRepositoryImpl private constructor(
         context.dataStore.edit { it[PrefKeys.WATCH_GPS_ONLY] = isOnly }
     }
 
-    // Fixed product choice: screen-off GPS is disabled by default and only feature-specific
-    // overrides, such as active REC or TBT screen-off guidance, may keep GPS running.
-    override val gpsInAmbientMode: Flow<Boolean> = flowOf(false)
+    // GPS keeps running in ambient mode so a startup fix is acquired even after the
+    // screen dims (critical on watches that enter ambient/off quickly, e.g. Galaxy Watch4).
+    override val gpsInAmbientMode: Flow<Boolean> =
+        context.dataStore.data.map { it[PrefKeys.GPS_IN_AMBIENT_MODE] ?: true }
 
     override val gpsDebugTelemetry: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.GPS_DEBUG_TELEMETRY] ?: false }
 
