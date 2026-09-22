@@ -103,6 +103,7 @@ fun NavigateScreen(
     val lifecycleState = rememberNavigateScreenLifecycleState(isDeviceInteractive = isDeviceInteractive)
     val isScreenResumed = lifecycleState.isScreenResumed
     val lastScreenResumeElapsedMs = lifecycleState.lastScreenResumeElapsedMs
+    val menuClickWakeElapsedMs = lifecycleState.menuClickWakeElapsedMs
     val startRecordingWithActivityPermission =
         rememberRecordingStartWithActivityPermission(
             context = context,
@@ -185,7 +186,7 @@ fun NavigateScreen(
         val activePoiOverlaySources by poiViewModel.activeOverlaySources.collectAsState()
         val navigateTarget by poiViewModel.navigateTarget.collectAsState()
         val offlinePoiSearchUiState by poiViewModel.offlineSearchUiState.collectAsState()
-        val traceRecordingState by traceRecordingViewModel.uiState.collectAsState()
+        val traceRecordingState by traceRecordingViewModel.recordingPresentationState.collectAsState()
         val recordingSampleIntervalSeconds by settingsViewModel.recordingSampleIntervalSeconds.collectAsState()
         val recordingScreenOffSampleIntervalSeconds by settingsViewModel.recordingScreenOffSampleIntervalSeconds.collectAsState()
         val turnByTurnGpsIntervalSeconds by settingsViewModel.turnByTurnGpsIntervalSeconds.collectAsState()
@@ -245,6 +246,8 @@ fun NavigateScreen(
             mutableStateOf<RouteToolSession?>(null)
         }
         var poiCreationSelectionActive by rememberSaveable { mutableStateOf(false) }
+        var showPoiCreationChoiceDialog by rememberSaveable { mutableStateOf(false) }
+        var showPoiCoordinateEntryDialog by rememberSaveable { mutableStateOf(false) }
         var completedRouteToolDraft by remember { mutableStateOf<RouteToolSession?>(null) }
         var routeToolExecutionInProgress by remember { mutableStateOf(false) }
         var routeToolExecutionStatus by remember { mutableStateOf<String?>(null) }
@@ -376,6 +379,22 @@ fun NavigateScreen(
                     )
                 AndroidBitmap(bitmap)
             }
+        val historicalNavigationMarkerBitmap =
+            remember(navigationMarkerStyle, navigationMarkerSizePx) {
+                AndroidBitmap(
+                    createNavigationMarkerBitmap(
+                        style = navigationMarkerStyle,
+                        sizePx = navigationMarkerSizePx,
+                        fillColor = NAVIGATION_MARKER_HISTORICAL_ARGB,
+                    ),
+                )
+            }
+        DisposableEffect(navigationMarkerBitmap, historicalNavigationMarkerBitmap) {
+            onDispose {
+                navigationMarkerBitmap.decrementRefCount()
+                historicalNavigationMarkerBitmap.decrementRefCount()
+            }
+        }
 
         NavigateCompassEffects(
             compassViewModel = compassViewModel,
@@ -402,8 +421,8 @@ fun NavigateScreen(
             isAmbient = isAmbient,
             promptForCalibration = promptForCalibration,
             showCalibrationDialog = showCalibrationDialog,
-            onShowCalibrationDialog = { navigateViewModel.showCalibrationDialog() },
-            onHideCalibrationDialog = { navigateViewModel.hideCalibrationDialog() },
+            onShowCalibrationDialog = { navigateViewModel.setCalibrationDialogVisible(true) },
+            onHideCalibrationDialog = { navigateViewModel.setCalibrationDialogVisible(false) },
             onApplyRecalibration = { compassViewModel.recalibrate() },
             onRecalibrationSucceeded = compassUiState.onCalibrationSucceeded,
         )
@@ -471,8 +490,11 @@ fun NavigateScreen(
                 shouldFollowPosition = shouldFollowPosition,
                 screenState = screenState,
                 expectedGpsIntervalMs = expectedMarkerGpsIntervalMs,
+                markerTrustExpectedGpsIntervalMs = configuredMarkerGpsIntervalMs,
                 isBikeActivityProfile = activityProfile == SettingsRepository.ACTIVITY_PROFILE_BIKE,
                 navigationMarkerBitmap = navigationMarkerBitmap,
+                historicalNavigationMarkerBitmap = historicalNavigationMarkerBitmap,
+                retainedLocationAnchor = uiState.retainedLocationAnchor,
                 suppressLocationMarker = offlineMode,
                 navigationMarkerAnchorMode = effectiveNavigationMarkerAnchorMode,
             )
@@ -493,9 +515,7 @@ fun NavigateScreen(
         }
         val rawCurrentLocation by locationViewModel.currentLocation.collectAsState()
         val gpsFixFreshForAccuracyCircle =
-            gpsSignalSnapshot.isLocationAvailable &&
-                gpsSignalSnapshot.lastFixElapsedRealtimeMs > 0L &&
-                gpsSignalSnapshot.lastFixAgeMs in 0..gpsSignalSnapshot.lastFixFreshMaxAgeMs
+            locationUiState.locationMarkerTrustState == LocationMarkerTrustState.CURRENT
         val watchGpsDegradedWarning = locationUiState.watchGpsDegradedWarning
         val gpsEnvironmentWarning = locationUiState.gpsEnvironmentWarning
         val mapAppearanceApplyInProgress by mapViewModel.mapAppearanceApplyInProgress.collectAsState()
@@ -532,11 +552,16 @@ fun NavigateScreen(
                 )
             }
         var visiblePoiMarkers by remember { mutableStateOf<List<PoiOverlayMarker>>(emptyList()) }
-        val markerMotionDebugOverlayLabel =
-            rememberMarkerMotionDebugOverlayLabel(
+        val markerMotionDebugOverlayRefreshEnabled =
+            shouldRefreshMarkerMotionDebugOverlay(
                 gpsDebugTelemetry = gpsDebugTelemetry,
                 gpsDebugTelemetryPopupEnabled = gpsDebugTelemetryPopupEnabled,
                 offlineMode = offlineMode,
+                screenState = screenState,
+            )
+        val markerMotionDebugOverlayLabel =
+            rememberMarkerMotionDebugOverlayLabel(
+                refreshEnabled = markerMotionDebugOverlayRefreshEnabled,
                 renderState = compassRenderState,
                 renderedHeadingDeg = renderedCompassHeadingDeg,
             )
@@ -613,6 +638,8 @@ fun NavigateScreen(
             completedRouteToolDraftActive = completedRouteToolDraft != null,
             routeToolExecutionInProgress = routeToolExecutionInProgress,
             routeToolSessionActive = routeToolSession != null,
+            showPoiCreationChoiceDialog = showPoiCreationChoiceDialog,
+            showPoiCoordinateEntryDialog = showPoiCoordinateEntryDialog,
             showCreatedPoiRenameDialog = showCreatedPoiRenameDialog,
             createdPoiRenameInProgress = createdPoiRenameInProgress,
             poiCreationSelectionActive = poiCreationSelectionActive,
@@ -629,6 +656,8 @@ fun NavigateScreen(
                 routeToolCreatePreviewMessage = null
                 routeToolCreatePreviewInProgress = false
             },
+            onDismissPoiCreationChoiceDialog = { showPoiCreationChoiceDialog = false },
+            onDismissPoiCoordinateEntryDialog = { showPoiCoordinateEntryDialog = false },
             onDismissCreatedPoiRename = {
                 showCreatedPoiRenameDialog = false
                 createdPoiPendingRename = null
@@ -681,13 +710,15 @@ fun NavigateScreen(
                 shouldTrackLocation = shouldTrackLocation,
                 locationMarkerLatLong = locationMarker?.latLong,
                 lastKnownLocation = uiState.lastKnownLocation,
+                retainedLocationAnchor = uiState.retainedLocationAnchor,
+                startupMapFallbackState = uiState.startupMapFallbackState,
+                onStartupMapFallbackEvent = navigateViewModel::onStartupMapFallbackEvent,
                 navigateTarget = navigateTarget,
                 pendingPoiFocusTarget = pendingPoiFocusTarget,
                 mapView = mapView,
                 mapViewModel = mapViewModel,
                 selectedMapPath = selectedMapPath,
                 activeGpxDetails = activeGpxDetails,
-                navigationMarkerAnchorMode = effectiveNavigationMarkerAnchorMode,
             )
         val guidanceRuntime =
             rememberNavigateGuidanceRuntime(
@@ -841,6 +872,14 @@ fun NavigateScreen(
                 showNotificationPermissionDialog = false
                 pendingKeepAppOpen = false
             },
+            showPoiCreationChoiceDialog = showPoiCreationChoiceDialog,
+            showPoiCoordinateEntryDialog = showPoiCoordinateEntryDialog,
+            onDismissPoiCreationChoiceDialog = { showPoiCreationChoiceDialog = false },
+            onOpenPoiCoordinateEntryDialog = {
+                showPoiCreationChoiceDialog = false
+                showPoiCoordinateEntryDialog = true
+            },
+            onDismissPoiCoordinateEntryDialog = { showPoiCoordinateEntryDialog = false },
             showCreatedPoiRenameDialog = showCreatedPoiRenameDialog,
             createdPoiPendingRename = createdPoiPendingRename,
             createdPoiRenameInProgress = createdPoiRenameInProgress,
@@ -952,6 +991,19 @@ fun NavigateScreen(
             },
         )
 
+        val routeProgressRingSegments =
+            remember(
+                turnByTurnGuidanceSession?.trackId,
+                turnByTurnGuidanceSession?.reversed,
+                turnByTurnElevationProgressRingEnabled,
+            ) {
+                if (turnByTurnElevationProgressRingEnabled) {
+                    turnByTurnGuidanceSession?.let(::buildRouteProgressRingSegments).orEmpty()
+                } else {
+                    emptyList()
+                }
+            }
+
         NavigateContent(
             hasLocationPermission = locationPermissionState.hasLocationPermission || offlineMode,
             focusRequester = focusRequester,
@@ -995,6 +1047,7 @@ fun NavigateScreen(
                 }
             },
             isMetric = isMetric,
+            screenState = screenState,
             navMode = effectiveNavMode,
             locationMarker = locationMarker,
             lastKnownLocation = recenterTarget,
@@ -1016,8 +1069,8 @@ fun NavigateScreen(
                 if (nowElapsedMs < menuClickGuardUntilElapsedMs) {
                     DebugTelemetry.log(
                         "NavigationTelemetry",
-                        "event=menu_click_ignored route=navigate_screen reason=recent_resume " +
-                            "ageMs=${nowElapsedMs - lastScreenResumeElapsedMs} " +
+                        "event=menu_click_ignored route=navigate_screen reason=recent_wake " +
+                            "ageMs=${nowElapsedMs - menuClickWakeElapsedMs} " +
                             "remainingMs=${menuClickGuardUntilElapsedMs - nowElapsedMs}",
                     )
                 } else {
@@ -1033,6 +1086,7 @@ fun NavigateScreen(
             keepAppOpen = keepAppOpen,
             onKeepAppOpenToggle = screenActions.toggleKeepAppOpen,
             backButtonExitsNavigation = backButtonExitsNavigation,
+            traceRecordingViewModel = traceRecordingViewModel,
             traceRecordingState = traceRecordingState,
             recordingStatusMessage = recordingStatusMessage,
             recordingDashboardMetricSlots = recordingDashboardMetricSlots,
@@ -1058,7 +1112,10 @@ fun NavigateScreen(
             onShortcutTrayToggle = screenActions.toggleShortcutTray,
             onShortcutTrayDismiss = { shortcutTrayExpanded = false },
             onOpenGpxTools = routeToolActions.openRouteToolsPanel,
-            onStartPoiCreation = routeToolActions.startPoiCreationSelection,
+            onStartPoiCreation = {
+                shortcutTrayExpanded = false
+                showPoiCreationChoiceDialog = true
+            },
             gpsIndicatorState = effectiveGpsIndicatorState,
             gpsEnvironmentWarning = gpsEnvironmentWarning,
             watchGpsDegradedWarning = watchGpsDegradedWarning,
@@ -1071,6 +1128,8 @@ fun NavigateScreen(
             turnByTurnVoiceGuidanceEnabled = turnByTurnVoiceGuidanceEnabled,
             turnByTurnCompactPopupEnabled =
                 turnByTurnCompactPopupEnabled && !showRouteToolsPanel,
+            turnByTurnElevationProgressRingEnabled = turnByTurnElevationProgressRingEnabled,
+            routeProgressRingSegments = routeProgressRingSegments,
             onTurnByTurnVoiceGuidanceChange = settingsViewModel::setTurnByTurnVoiceGuidanceEnabled,
             guideBackToRouteActive = guidanceRuntime.guideBackToRouteActive,
             showGuideBackPrompt = guidanceRuntime.showGuideBackPrompt,

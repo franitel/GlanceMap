@@ -253,6 +253,7 @@ class MapViewModel(
     private var latestReliefOverlayEnabled: Boolean = false
     private var latestDemSource: DemSource = DemSource.DEFAULT
     private var latestIsMetric: Boolean = true
+    private var latestMapLabelTextScale: Float = mapLabelTextScale(SettingsRepository.MAP_LABEL_SIZE_DEFAULT)
     private var themeRenderingDeferred: Boolean = false
     private var pendingThemeSelection: ThemeSelection? = null
     private var pendingThemeSelectionShowsIndicator: Boolean = false
@@ -312,6 +313,13 @@ class MapViewModel(
                 } else {
                     rendererConfigApplyPending = true
                 }
+            }.launchIn(viewModelScope)
+
+        settingsRepository.mapLabelSize
+            .distinctUntilChanged()
+            .onEach { size ->
+                latestMapLabelTextScale = mapLabelTextScale(size)
+                mapRenderer?.setMapLabelTextScale(latestMapLabelTextScale)
             }.launchIn(viewModelScope)
 
         settingsRepository.demSource
@@ -695,6 +703,7 @@ class MapViewModel(
             hillshadeTerrainEventJob?.cancel()
             _hillshadeTerrainUnavailableEvent.value = null
             mapRenderer = renderer
+            renderer?.setMapLabelTextScale(latestMapLabelTextScale)
             hillshadeTerrainEventJob =
                 renderer
                     ?.hillshadeTerrainUnavailableEvent
@@ -1507,15 +1516,35 @@ class MapViewModel(
         val mapReady = initialViewportReady != null || firstVisibleMap != null
         if (mapReady) {
             onFirstVisibleMap()
+            val initialViewportChanged =
+                initialViewportReadiness?.let { armed ->
+                    initialViewportReady?.let { observed ->
+                        armed.layerId != observed.layerId ||
+                            armed.requestId != observed.requestId ||
+                            armed.viewportKey != observed.viewportKey
+                    }
+                } ?: false
             MapHotPathDiagnostics.recordEvent(
                 stage = "map_update_ui",
-                status = "first_visible_observed",
+                status =
+                    if (initialViewportChanged) {
+                        "first_visible_current_viewport"
+                    } else {
+                        "first_visible_observed"
+                    },
                 detail =
                     if (initialViewportReady != null) {
                         "reason=initial_map_load scope=viewport " +
                             "layer=${initialViewportReady.layerId} " +
                             "request=${initialViewportReady.requestId} " +
-                            "tiles=${initialViewportReady.viewportKey.tiles.size}"
+                            "tiles=${initialViewportReady.viewportKey.tiles.size}" +
+                            if (initialViewportChanged) {
+                                " armedLayer=${initialViewportReadiness?.layerId} " +
+                                    "armedRequest=${initialViewportReadiness?.requestId} " +
+                                    "armedTiles=${initialViewportReadiness?.viewportKey?.tiles?.size}"
+                            } else {
+                                ""
+                            }
                     } else {
                         "reason=${checkNotNull(firstVisibleRequest).telemetryReason} " +
                             "baseline=$firstVisibleMapBaselineVersion version=${firstVisibleMap?.version} " +
@@ -1551,6 +1580,7 @@ class MapViewModel(
 
         rendererConfigApplyPending = false
         renderer.setElevationLabelUnitsMetric(latestIsMetric)
+        renderer.setMapLabelTextScale(latestMapLabelTextScale)
         return renderer.setThemeConfig(
             themeFile = latestThemeFile,
             mapsforgeThemeName = latestMapsforgeThemeName,

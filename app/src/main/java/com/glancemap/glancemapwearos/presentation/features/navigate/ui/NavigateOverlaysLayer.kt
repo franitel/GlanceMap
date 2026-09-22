@@ -52,6 +52,7 @@ import com.glancemap.glancemapwearos.presentation.features.maps.RotatableMarker
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.GuidanceMode
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.TurnByTurnGuidanceState
 import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingUiState
+import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingViewModel
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingDashboardOverlay
 import com.glancemap.glancemapwearos.presentation.features.routetools.RouteShortcutTray
 import com.glancemap.glancemapwearos.presentation.features.routetools.RouteToolInlineProgressBanner
@@ -76,6 +77,7 @@ internal fun BoxScope.NavigateOverlaysLayer(
     slopeOverlayProcessing: Boolean,
     slopeOverlayProgressPercent: Int?,
     navMode: NavMode,
+    isScreenInteractive: Boolean,
     screenSize: WearScreenSize,
     isMetric: Boolean,
     liveElevationEnabled: Boolean,
@@ -119,6 +121,7 @@ internal fun BoxScope.NavigateOverlaysLayer(
     onCreatePoiClick: () -> Unit,
     keepAppOpen: Boolean,
     onKeepAppOpenToggle: () -> Unit,
+    traceRecordingViewModel: TraceRecordingViewModel,
     traceRecordingState: TraceRecordingUiState,
     recordingDashboardMetricSlots: List<String>,
     turnByTurnDashboardMetricSlots: List<String>,
@@ -151,6 +154,8 @@ internal fun BoxScope.NavigateOverlaysLayer(
     turnByTurnGuidancePaused: Boolean,
     turnByTurnVoiceGuidanceEnabled: Boolean,
     turnByTurnCompactPopupEnabled: Boolean,
+    turnByTurnElevationProgressRingEnabled: Boolean,
+    routeProgressRingSegments: List<RouteProgressRingSegment>,
     onTurnByTurnVoiceGuidanceChange: (Boolean) -> Unit,
     turnByTurnFullScreenExpanded: Boolean,
     recordingDashboardFullScreenExpanded: Boolean,
@@ -198,7 +203,6 @@ internal fun BoxScope.NavigateOverlaysLayer(
             0.dp
         }
     val suppressLiveMetricsForPoi = poiTapMessage != null
-    val suppressGuidanceForPanning = navMode == NavMode.PANNING
     val hasTurnByTurnDecisionPrompt = startDecisionPrompt != null || showGuideBackPrompt
     val combinedGuidanceRecordingActive =
         traceRecordingState.active &&
@@ -243,8 +247,16 @@ internal fun BoxScope.NavigateOverlaysLayer(
         mapRotationDeg,
         navigationMarkerAnchorMode,
         suppressLiveMetricsForPoi,
+        isScreenInteractive,
     ) {
-        if (navMode != NavMode.PANNING || !liveDistanceEnabled || suppressLiveMetricsForPoi) {
+        if (
+            !shouldRunPanningDistanceGuideProjection(
+                isScreenInteractive = isScreenInteractive,
+                navMode = navMode,
+                liveDistanceEnabled = liveDistanceEnabled,
+                suppressLiveMetricsForPoi = suppressLiveMetricsForPoi,
+            )
+        ) {
             liveDistanceLineStart = null
             return@LaunchedEffect
         }
@@ -293,6 +305,7 @@ internal fun BoxScope.NavigateOverlaysLayer(
 
     PanningLiveMetricsOverlay(
         navMode = navMode,
+        screenSize = screenSize,
         liveElevationEnabled = liveElevationEnabled && !suppressLiveMetricsForPoi,
         liveElevationLabel = liveElevationLabel,
         liveDistanceEnabled = liveDistanceEnabled && !suppressLiveMetricsForPoi,
@@ -499,6 +512,7 @@ internal fun BoxScope.NavigateOverlaysLayer(
         onRecenterRequested = onRecenterRequested,
         onToggleOrientation = onToggleOrientation,
         navigationMarkerAnchorMode = navigationMarkerAnchorMode,
+        isScreenInteractive = isScreenInteractive,
     )
 
     TurnByTurnGuidanceOverlay(
@@ -506,6 +520,8 @@ internal fun BoxScope.NavigateOverlaysLayer(
         paused = turnByTurnGuidancePaused,
         dashboardMetricSlots = turnByTurnDashboardMetricSlots,
         voiceGuidanceEnabled = turnByTurnVoiceGuidanceEnabled,
+        elevationProgressRingEnabled = turnByTurnElevationProgressRingEnabled,
+        routeProgressRingSegments = routeProgressRingSegments,
         screenSize = screenSize,
         isMetric = isMetric,
         compassHeadingDeg = compassHeadingDeg,
@@ -518,7 +534,6 @@ internal fun BoxScope.NavigateOverlaysLayer(
         compactPopupSuppressed = shortcutTrayExpanded,
         suppressed =
             poiTapMessage != null ||
-                suppressGuidanceForPanning ||
                 recordingDashboardFullScreenExpanded ||
                 combinedGuidanceRecordingActive,
         onPause = onPauseTurnByTurnGuidance,
@@ -534,13 +549,14 @@ internal fun BoxScope.NavigateOverlaysLayer(
     )
 
     RecordingDashboardOverlay(
-        state = traceRecordingState,
+        traceRecordingViewModel = traceRecordingViewModel,
         metricSlots = recordingDashboardMetricSlots,
         userWeightKg = userWeightKg,
         backpackWeightKg = backpackWeightKg,
         bikeWeightKg = bikeWeightKg,
         screenSize = screenSize,
         isMetric = isMetric,
+        isScreenInteractive = isScreenInteractive,
         showRouteCompletePrompt = showRouteCompleteRecordingPrompt,
         onRouteCompletePromptDismiss = {
             showRouteCompleteRecordingPrompt = false
@@ -563,9 +579,11 @@ internal fun BoxScope.NavigateOverlaysLayer(
         guidanceState = turnByTurnGuidanceState,
         guidancePaused = turnByTurnGuidancePaused,
         voiceGuidanceEnabled = turnByTurnVoiceGuidanceEnabled,
-        recordingState = traceRecordingState,
+        traceRecordingViewModel = traceRecordingViewModel,
         metricSlots = recordingDashboardMetricSlots,
         guidanceMetricSlots = turnByTurnDashboardMetricSlots,
+        elevationProgressRingEnabled = turnByTurnElevationProgressRingEnabled,
+        routeProgressRingSegments = routeProgressRingSegments,
         userWeightKg = userWeightKg,
         backpackWeightKg = backpackWeightKg,
         bikeWeightKg = bikeWeightKg,
@@ -578,9 +596,9 @@ internal fun BoxScope.NavigateOverlaysLayer(
         actionPromptRequestToken = recordingActionPromptRequestToken,
         compactPopupEnabled = turnByTurnCompactPopupEnabled,
         compactPopupSuppressed = shortcutTrayExpanded,
+        isScreenInteractive = isScreenInteractive,
         suppressed =
             poiTapMessage != null ||
-                suppressGuidanceForPanning ||
                 !combinedGuidanceRecordingActive,
         onPauseGuidance = onPauseTurnByTurnGuidance,
         onResumeGuidance = onResumeTurnByTurnGuidance,
@@ -599,3 +617,14 @@ internal fun BoxScope.NavigateOverlaysLayer(
         },
     )
 }
+
+internal fun shouldRunPanningDistanceGuideProjection(
+    isScreenInteractive: Boolean,
+    navMode: NavMode,
+    liveDistanceEnabled: Boolean,
+    suppressLiveMetricsForPoi: Boolean,
+): Boolean =
+    isScreenInteractive &&
+        navMode == NavMode.PANNING &&
+        liveDistanceEnabled &&
+        !suppressLiveMetricsForPoi
