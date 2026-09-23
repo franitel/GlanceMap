@@ -42,6 +42,15 @@ class SettingsViewModel(
         settingsRepository.gpsInAmbientMode
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val wristRaiseWakeEnabled: StateFlow<Boolean> =
+        settingsRepository.wristRaiseWakeEnabled
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setWristRaiseWakeEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setWristRaiseWakeEnabled(enabled)
+        }
+
     val gpsDebugTelemetry: StateFlow<Boolean> =
         settingsRepository.gpsDebugTelemetry
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)

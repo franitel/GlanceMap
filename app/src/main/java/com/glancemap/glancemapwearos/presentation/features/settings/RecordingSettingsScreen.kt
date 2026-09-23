@@ -75,6 +75,15 @@ fun RecordingSettingsScreen(
             RecordingDashboardSettingsFolder(onClick = onOpenDashboardSettings)
         }
         item {
+            val wristRaiseWakeEnabled by viewModel.wristRaiseWakeEnabled.collectAsState()
+            SettingsToggleChip(
+                checked = wristRaiseWakeEnabled,
+                onCheckedChanged = viewModel::setWristRaiseWakeEnabled,
+                label = "Wake on wrist raise",
+                secondaryLabel = if (wristRaiseWakeEnabled) "Screen wakes when raising wrist while REC" else "Wrist raise does nothing",
+            )
+        }
+        item {
             RecordingSourceSettingsFolder(onClick = onOpenSourceSettings)
         }
         item {

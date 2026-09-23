@@ -33,6 +33,7 @@ import com.glancemap.glancemapwearos.data.repository.normalizeRecordingDashboard
 import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingViewModel
 import com.glancemap.glancemapwearos.presentation.features.settings.OptionPickerDialog
 import com.glancemap.glancemapwearos.presentation.ui.WearActionButtonRole
+import com.glancemap.glancemapwearos.presentation.ui.WristRaiseWakeEffect
 import com.glancemap.glancemapwearos.presentation.ui.WearActionDialog
 import com.glancemap.glancemapwearos.presentation.ui.WearActionDialogButton
 import com.glancemap.glancemapwearos.presentation.ui.WearScreenSize
@@ -65,6 +66,9 @@ internal fun BoxScope.RecordingDashboardOverlay(
 ) {
     val state by traceRecordingViewModel.uiState.collectAsState()
     if (!state.active && !state.saving) return
+
+    // Wake screen when wrist is raised while recording
+    WristRaiseWakeEffect(isRecordingActive = state.active)
 
     var expanded by remember { mutableStateOf(false) }
     val expandedVisibility = remember { MutableTransitionState(false) }

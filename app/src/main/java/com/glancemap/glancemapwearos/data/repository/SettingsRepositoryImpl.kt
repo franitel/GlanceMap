@@ -87,6 +87,7 @@ class SettingsRepositoryImpl private constructor(
         val AMBIENT_GPS_INTERVAL = longPreferencesKey("ambient_gps_interval")
         val WATCH_GPS_ONLY = booleanPreferencesKey("watch_gps_only")
         val GPS_IN_AMBIENT_MODE = booleanPreferencesKey("gps_in_ambient_mode")
+        val WRIST_RAISE_WAKE = booleanPreferencesKey("wrist_raise_wake")
         val GPS_DEBUG_TELEMETRY = booleanPreferencesKey("gps_debug_telemetry")
         val DIAGNOSTICS_CAPTURE_MODE = stringPreferencesKey("diagnostics_capture_mode")
         val GPS_PASSIVE_LOCATION_EXPERIMENT = booleanPreferencesKey("gps_passive_location_experiment")
@@ -128,10 +129,6 @@ class SettingsRepositoryImpl private constructor(
         val HEART_RATE_ALERT_LOW_BPM = intPreferencesKey("heart_rate_alert_low_bpm")
         val RECORDING_ELEVATION_SOURCE = stringPreferencesKey("recording_elevation_source")
         val RECORDING_HEART_RATE_SOURCE = stringPreferencesKey("recording_heart_rate_source")
-        val HEART_RATE_ALERT_HIGH_ENABLED = booleanPreferencesKey("heart_rate_alert_high_enabled")
-        val HEART_RATE_ALERT_HIGH_BPM = intPreferencesKey("heart_rate_alert_high_bpm")
-        val HEART_RATE_ALERT_LOW_ENABLED = booleanPreferencesKey("heart_rate_alert_low_enabled")
-        val HEART_RATE_ALERT_LOW_BPM = intPreferencesKey("heart_rate_alert_low_bpm")
         val RECORDING_CADENCE_SOURCE = stringPreferencesKey("recording_cadence_source")
         val RECORDING_SPEED_SOURCE = stringPreferencesKey("recording_speed_source")
         val RECORDING_DISTANCE_SOURCE = stringPreferencesKey("recording_distance_source")
@@ -276,6 +273,15 @@ class SettingsRepositoryImpl private constructor(
     // screen dims (critical on watches that enter ambient/off quickly, e.g. Galaxy Watch4).
     override val gpsInAmbientMode: Flow<Boolean> =
         context.dataStore.data.map { it[PrefKeys.GPS_IN_AMBIENT_MODE] ?: true }
+
+    // When enabled, waking the screen by raising the wrist while recording
+    // shows the latest GlanceMap track/dashboard.
+    override val wristRaiseWakeEnabled: Flow<Boolean> =
+        context.dataStore.data.map { it[PrefKeys.WRIST_RAISE_WAKE] ?: false }
+
+    override suspend fun setWristRaiseWakeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.WRIST_RAISE_WAKE] = enabled }
+    }
 
     override val gpsDebugTelemetry: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.GPS_DEBUG_TELEMETRY] ?: false }
 
@@ -594,48 +600,6 @@ class SettingsRepositoryImpl private constructor(
             it[PrefKeys.RECORDING_HEART_RATE_SOURCE] =
                 source.takeIf { candidate -> candidate in allowedRecordingHeartRateSources }
                     ?: SettingsRepository.DEFAULT_RECORDING_HEART_RATE_SOURCE
-        }
-    }
-
-    override val heartRateAlertSettings: Flow<HeartRateAlertSettings> =
-        context.dataStore.data.map {
-            HeartRateAlertSettings(
-                highEnabled =
-                    it[PrefKeys.HEART_RATE_ALERT_HIGH_ENABLED]
-                        ?: SettingsRepository.DEFAULT_HEART_RATE_ALERT_HIGH_ENABLED,
-                highBpm =
-                    it[PrefKeys.HEART_RATE_ALERT_HIGH_BPM]
-                        ?.let { bpm -> nearestHeartRateAlertBpm(bpm, heartRateAlertHighBpmOptions) }
-                        ?: SettingsRepository.DEFAULT_HEART_RATE_ALERT_HIGH_BPM,
-                lowEnabled =
-                    it[PrefKeys.HEART_RATE_ALERT_LOW_ENABLED]
-                        ?: SettingsRepository.DEFAULT_HEART_RATE_ALERT_LOW_ENABLED,
-                lowBpm =
-                    it[PrefKeys.HEART_RATE_ALERT_LOW_BPM]
-                        ?.let { bpm -> nearestHeartRateAlertBpm(bpm, heartRateAlertLowBpmOptions) }
-                        ?: SettingsRepository.DEFAULT_HEART_RATE_ALERT_LOW_BPM,
-            )
-        }
-
-    override suspend fun setHeartRateAlertHighEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[PrefKeys.HEART_RATE_ALERT_HIGH_ENABLED] = enabled }
-    }
-
-    override suspend fun setHeartRateAlertHighBpm(highBpm: Int) {
-        context.dataStore.edit {
-            it[PrefKeys.HEART_RATE_ALERT_HIGH_BPM] =
-                nearestHeartRateAlertBpm(highBpm, heartRateAlertHighBpmOptions)
-        }
-    }
-
-    override suspend fun setHeartRateAlertLowEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[PrefKeys.HEART_RATE_ALERT_LOW_ENABLED] = enabled }
-    }
-
-    override suspend fun setHeartRateAlertLowBpm(lowBpm: Int) {
-        context.dataStore.edit {
-            it[PrefKeys.HEART_RATE_ALERT_LOW_BPM] =
-                nearestHeartRateAlertBpm(lowBpm, heartRateAlertLowBpmOptions)
         }
     }
 
