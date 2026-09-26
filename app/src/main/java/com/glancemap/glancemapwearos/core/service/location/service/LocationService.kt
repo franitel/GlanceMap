@@ -693,6 +693,14 @@ class LocationService : Service() {
         val effectiveBackgroundGpsEnabled = effectiveBackgroundGpsEnabled()
         updateTelemetryFixContext(effectiveBackgroundGpsEnabled = effectiveBackgroundGpsEnabled)
 
+        // When background GPS transitions from OFF to ON during recording, force an
+        // aggressive GPS burst so the user gets a fix within seconds — like Samsung Health.
+        if (backgroundGpsChanged && effectiveBackgroundGpsEnabled && isRecordingRuntimeReason(latestRuntimeReason)) {
+            serviceScope.launch {
+                requestImmediateLocation(source = "recording_gps_force_burst")
+            }
+        }
+
         telemetry.logRuntimeStateApplied(
             screenState = screenState.name,
             trackingEnabled = trackingEnabled,
