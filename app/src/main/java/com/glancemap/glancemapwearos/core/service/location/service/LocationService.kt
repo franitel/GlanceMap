@@ -3,6 +3,7 @@ package com.glancemap.glancemapwearos.core.service.location.service
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationManager
 import android.os.Binder
@@ -1547,7 +1548,17 @@ class LocationService : Service() {
                         runtimeReason = latestRuntimeReason,
                     )
                 val foregroundStarted =
-                    runCatching { startForeground(NOTIFICATION_ID, notification) }
+                    runCatching {
+                        // API 34+ ignores the 2-arg overload: without an explicit
+                        // foreground service type the system treats this app as
+                        // backgrounded and throttles HIGH_ACCURACY location requests
+                        // to a 10-minute interval, which starves GPS recordings.
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+                        )
+                    }
                         .onFailure { error ->
                             DebugTelemetry.log(
                                 TELEMETRY_TAG,
