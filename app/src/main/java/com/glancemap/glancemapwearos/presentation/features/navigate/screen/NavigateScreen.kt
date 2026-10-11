@@ -8,6 +8,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,7 +47,6 @@ import com.glancemap.glancemapwearos.presentation.features.poi.PoiNavigateTarget
 import com.glancemap.glancemapwearos.presentation.features.poi.PoiOverlayMarker
 import com.glancemap.glancemapwearos.presentation.features.poi.PoiViewModel
 import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingViewModel
-import com.glancemap.glancemapwearos.presentation.features.recording.recordedTraceSegments
 import com.glancemap.glancemapwearos.presentation.features.routetools.RouteModifyMode
 import com.glancemap.glancemapwearos.presentation.features.routetools.RouteToolCreatePreview
 import com.glancemap.glancemapwearos.presentation.features.routetools.RouteToolKind
@@ -113,7 +113,8 @@ fun NavigateScreen(
     val menuClickGuardUntilElapsedMs = lifecycleState.menuClickGuardUntilElapsedMs
 
     // ---- UI STATE ----
-    val uiState by navigateViewModel.uiState.collectAsState()
+    val initialUiState = remember(navigateViewModel) { navigateViewModel.currentStateSnapshot }
+    val uiState by navigateViewModel.presentationState.collectAsState(initial = initialUiState)
     val navMode by navigateViewModel.navMode.collectAsState()
     val showCalibrationDialog = uiState.showCalibrationDialog
     val currentZoomLevel = uiState.currentZoomLevel
@@ -218,11 +219,6 @@ fun NavigateScreen(
                 SettingsRepository.RECORDING_SAMPLE_INTERVAL_DISABLED_SECONDS -> false
                 else -> true
             }
-        val recordingTraceSegments =
-            remember(traceRecordingState.points) {
-                recordedTraceSegments(traceRecordingState.points)
-                    .map { segment -> segment.map { it.latLong } }
-            }
         val recordingStatusMessage =
             rememberRecordingStatusMessage(
                 state = traceRecordingState,
@@ -259,6 +255,8 @@ fun NavigateScreen(
         var poiCreationSelectionActive by rememberSaveable { mutableStateOf(false) }
         var showPoiCreationChoiceDialog by rememberSaveable { mutableStateOf(false) }
         var showPoiCoordinateEntryDialog by rememberSaveable { mutableStateOf(false) }
+        var mapLongPressTarget by remember { mutableStateOf<LatLong?>(null) }
+        var mapLongPressRequestId by remember { mutableLongStateOf(0L) }
         var completedRouteToolDraft by remember { mutableStateOf<RouteToolSession?>(null) }
         var routeToolExecutionInProgress by remember { mutableStateOf(false) }
         var routeToolExecutionStatus by remember { mutableStateOf<String?>(null) }
@@ -500,7 +498,7 @@ fun NavigateScreen(
                 isBikeActivityProfile = activityProfile == SettingsRepository.ACTIVITY_PROFILE_BIKE,
                 navigationMarkerBitmap = navigationMarkerBitmap,
                 historicalNavigationMarkerBitmap = historicalNavigationMarkerBitmap,
-                retainedLocationAnchor = uiState.retainedLocationAnchor,
+                retainedLocationAnchor = navigateViewModel.currentStateSnapshot.retainedLocationAnchor,
                 suppressLocationMarker = offlineMode,
                 navigationMarkerAnchorMode = effectiveNavigationMarkerAnchorMode,
             )
@@ -584,13 +582,14 @@ fun NavigateScreen(
                 createPreviewInProgress = routeToolCreatePreviewInProgress,
             )
         MapOverlays(
+            mapViewModel = mapViewModel,
             mapHolder = mapHolder,
             activeGpxDetails = activeGpxDetails,
             routeToolPreviewPoints =
                 routeToolPreview?.previewPoints
                     ?: displayedRouteToolCreatePreview?.previewPoints
                     ?: emptyList(),
-            recordingTraceSegments = recordingTraceSegments,
+            recordingTraceState = traceRecordingState,
             recordingTraceFollowsMarker = traceRecordingState.active && !traceRecordingState.paused,
             routeToolCreatePreviewActive = displayedRouteToolCreatePreview != null,
             routeToolDraftPoints = routeToolDraftConnectorPoints,
@@ -714,9 +713,12 @@ fun NavigateScreen(
             NavigateStartupCenteringEffects(
                 offlineMode = offlineMode,
                 shouldTrackLocation = shouldTrackLocation,
+                shouldFollowPosition = shouldFollowPosition,
+                startupLocation = rawCurrentLocation,
+                gpsSignalSnapshot = gpsSignalSnapshot,
                 locationMarkerLatLong = locationMarker?.latLong,
                 lastKnownLocation = uiState.lastKnownLocation,
-                retainedLocationAnchor = uiState.retainedLocationAnchor,
+                retainedLocationAnchor = navigateViewModel.currentStateSnapshot.retainedLocationAnchor,
                 startupMapFallbackState = uiState.startupMapFallbackState,
                 onStartupMapFallbackEvent = navigateViewModel::onStartupMapFallbackEvent,
                 navigateTarget = navigateTarget,
@@ -886,6 +888,16 @@ fun NavigateScreen(
                 showPoiCoordinateEntryDialog = true
             },
             onDismissPoiCoordinateEntryDialog = { showPoiCoordinateEntryDialog = false },
+            mapLongPressTarget = mapLongPressTarget,
+            onCreatePoiAtMapLongPress = { target ->
+                mapLongPressTarget = null
+                routeToolActions.savePoiAt(target)
+            },
+            onCreateRouteAtMapLongPress = { target ->
+                mapLongPressTarget = null
+                routeToolActions.createRouteToCoordinate(target)
+            },
+            onDismissMapLongPressActions = { mapLongPressTarget = null },
             showCreatedPoiRenameDialog = showCreatedPoiRenameDialog,
             createdPoiPendingRename = createdPoiPendingRename,
             createdPoiRenameInProgress = createdPoiRenameInProgress,
@@ -1028,6 +1040,7 @@ fun NavigateScreen(
             zoomMinScaleMeters = zoomMinScaleMeters,
             zoomMaxScaleMeters = zoomMaxScaleMeters,
             crownZoomEnabled = crownZoomEnabled,
+            mapPinchZoomEnabled = mapPinchZoomEnabled,
             crownZoomInverted = crownZoomInverted,
             mapZoomButtonsMode = mapZoomButtonsMode,
             northIndicatorMode = northIndicatorMode,
@@ -1127,6 +1140,7 @@ fun NavigateScreen(
             watchGpsDegradedWarning = watchGpsDegradedWarning,
             isOfflineMode = offlineMode,
             isGpxInspectionEnabled = isGpxInspectionEnabled,
+            poiMapLongPressActionsEnabled = poiMapLongPressActionsEnabled,
             selectingGpxPointB = selectingGpxPointB,
             onCancelSelectingGpxPointB = { gpxViewModel.cancelSelectingB() },
             turnByTurnGuidanceState = guidanceRuntime.state,
@@ -1134,6 +1148,7 @@ fun NavigateScreen(
             turnByTurnVoiceGuidanceEnabled = turnByTurnVoiceGuidanceEnabled,
             turnByTurnCompactPopupEnabled =
                 turnByTurnCompactPopupEnabled && !showRouteToolsPanel,
+            turnByTurnMapProgressEnabled = turnByTurnMapProgressEnabled,
             turnByTurnElevationProgressRingEnabled = turnByTurnElevationProgressRingEnabled,
             routeProgressRingSegments = routeProgressRingSegments,
             onTurnByTurnVoiceGuidanceChange = settingsViewModel::setTurnByTurnVoiceGuidanceEnabled,
@@ -1191,7 +1206,24 @@ fun NavigateScreen(
             },
             onCrosshairSelectionPickHere = routeToolActions.savePoiAt,
             onCancelCrosshairSelection = { poiCreationSelectionActive = false },
-            onInspectTrack = { latLong -> gpxViewModel.onMapLongPress(latLong) },
+            onMapLongPress = { latLong ->
+                val requestId = ++mapLongPressRequestId
+                val selectingPointBAtPress = selectingGpxPointB
+                scope.launch {
+                    val gpxInspectionHandled =
+                        isGpxInspectionEnabled && gpxViewModel.inspectMapLongPress(latLong)
+                    if (
+                        requestId == mapLongPressRequestId &&
+                        shouldOpenMapLongPressActions(
+                            actionsEnabled = poiMapLongPressActionsEnabled,
+                            gpxInspectionHandled = gpxInspectionHandled,
+                            selectingGpxPointB = selectingPointBAtPress,
+                        )
+                    ) {
+                        mapLongPressTarget = latLong
+                    }
+                }
+            },
             visiblePoiMarkers = visiblePoiMarkers,
             poiFocusTarget = pendingPoiFocusTarget,
             onPoiFocusTargetConsumed = { pendingPoiFocusTarget = null },

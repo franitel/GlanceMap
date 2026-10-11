@@ -154,6 +154,7 @@ internal fun BoxScope.NavigateOverlaysLayer(
     turnByTurnGuidancePaused: Boolean,
     turnByTurnVoiceGuidanceEnabled: Boolean,
     turnByTurnCompactPopupEnabled: Boolean,
+    turnByTurnMapProgressEnabled: Boolean,
     turnByTurnElevationProgressRingEnabled: Boolean,
     routeProgressRingSegments: List<RouteProgressRingSegment>,
     onTurnByTurnVoiceGuidanceChange: (Boolean) -> Unit,
@@ -203,6 +204,12 @@ internal fun BoxScope.NavigateOverlaysLayer(
             0.dp
         }
     val suppressLiveMetricsForPoi = poiTapMessage != null
+    val suppressCompactGuidancePopup =
+        shouldSuppressCompactGuidancePopup(
+            navMode = navMode,
+            liveElevationEnabled = liveElevationEnabled,
+            shortcutTrayExpanded = shortcutTrayExpanded,
+        )
     val hasTurnByTurnDecisionPrompt = startDecisionPrompt != null || showGuideBackPrompt
     val combinedGuidanceRecordingActive =
         traceRecordingState.active &&
@@ -497,6 +504,25 @@ internal fun BoxScope.NavigateOverlaysLayer(
         )
     }
 
+    GuidanceMapRemainingOverlay(
+        state = turnByTurnGuidanceState,
+        displayState =
+            GuidanceMapRemainingDisplayState(
+                enabled = turnByTurnMapProgressEnabled,
+                guidanceActive = turnByTurnGuidanceState.active,
+                paused = turnByTurnGuidancePaused,
+                offRoute = turnByTurnGuidanceState.offRoute,
+                guideBackToRouteActive = guideBackToRouteActive,
+                suppressed =
+                    poiTapMessage != null ||
+                        turnByTurnFullScreenExpanded ||
+                        recordingDashboardFullScreenExpanded ||
+                        combinedGuidanceRecordingFullScreenExpanded,
+            ),
+        isMetric = isMetric,
+        edgePadding = sideButtonEdgePadding,
+    )
+
     NavModeButtonOverlay(
         mapView = mapView,
         navMode = navMode,
@@ -531,7 +557,7 @@ internal fun BoxScope.NavigateOverlaysLayer(
         expandRequestToken = recordingDashboardExpandRequestToken,
         actionPromptRequestToken = recordingActionPromptRequestToken,
         compactPopupEnabled = turnByTurnCompactPopupEnabled,
-        compactPopupSuppressed = shortcutTrayExpanded,
+        compactPopupSuppressed = suppressCompactGuidancePopup,
         suppressed =
             poiTapMessage != null ||
                 recordingDashboardFullScreenExpanded ||
@@ -595,7 +621,7 @@ internal fun BoxScope.NavigateOverlaysLayer(
         expandRequestToken = recordingDashboardExpandRequestToken,
         actionPromptRequestToken = recordingActionPromptRequestToken,
         compactPopupEnabled = turnByTurnCompactPopupEnabled,
-        compactPopupSuppressed = shortcutTrayExpanded,
+        compactPopupSuppressed = suppressCompactGuidancePopup,
         isScreenInteractive = isScreenInteractive,
         suppressed =
             poiTapMessage != null ||
@@ -617,6 +643,12 @@ internal fun BoxScope.NavigateOverlaysLayer(
         },
     )
 }
+
+internal fun shouldSuppressCompactGuidancePopup(
+    navMode: NavMode,
+    liveElevationEnabled: Boolean,
+    shortcutTrayExpanded: Boolean,
+): Boolean = shortcutTrayExpanded || (navMode == NavMode.PANNING && liveElevationEnabled)
 
 internal fun shouldRunPanningDistanceGuideProjection(
     isScreenInteractive: Boolean,

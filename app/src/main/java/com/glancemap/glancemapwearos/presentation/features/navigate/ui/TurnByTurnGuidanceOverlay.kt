@@ -53,9 +53,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -65,6 +68,7 @@ import androidx.wear.compose.foundation.CurvedDirection
 import androidx.wear.compose.foundation.CurvedLayout
 import androidx.wear.compose.foundation.CurvedModifier
 import androidx.wear.compose.foundation.CurvedTextStyle
+import androidx.wear.compose.foundation.background
 import androidx.wear.compose.foundation.basicCurvedText
 import androidx.wear.compose.foundation.padding
 import androidx.wear.compose.material3.Icon
@@ -634,19 +638,29 @@ private fun ExpandedGuidanceOverlay(
     }
 }
 
+internal data class GuidanceRemainingArcLayout(
+    val distanceAnchor: Float = 105f,
+    val durationAnchor: Float = 75f,
+    val distanceAnchorType: AnchorType = AnchorType.Center,
+    val durationAnchorType: AnchorType = AnchorType.Center,
+    val labelModifier: CurvedModifier = CurvedModifier.padding(ArcPaddingValues(outer = 8.dp)),
+)
+
 @Composable
+@Suppress("FunctionName")
 internal fun GuidanceRemainingArc(
     remainingMeters: Double?,
     estimatedRemainingSeconds: Long?,
     isMetric: Boolean,
+    layout: GuidanceRemainingArcLayout = GuidanceRemainingArcLayout(),
 ) {
     val distance = remainingMeters?.let { formatLiveDistanceLabel(it, isMetric) } ?: return
     val duration = estimatedRemainingSeconds?.let(::formatGuidanceDuration)
     cappedFontScale(maxFontScale = 1.15f) {
         CurvedLayout(
             modifier = Modifier.fillMaxSize(),
-            anchor = 105f,
-            anchorType = AnchorType.Center,
+            anchor = layout.distanceAnchor,
+            anchorType = layout.distanceAnchorType,
             angularDirection = CurvedDirection.Angular.Reversed,
         ) {
             basicCurvedText(
@@ -657,14 +671,14 @@ internal fun GuidanceRemainingArc(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     ),
-                modifier = CurvedModifier.padding(ArcPaddingValues(outer = 8.dp)),
+                modifier = layout.labelModifier,
             )
         }
         duration?.let {
             CurvedLayout(
                 modifier = Modifier.fillMaxSize(),
-                anchor = 75f,
-                anchorType = AnchorType.Center,
+                anchor = layout.durationAnchor,
+                anchorType = layout.durationAnchorType,
                 angularDirection = CurvedDirection.Angular.Reversed,
             ) {
                 basicCurvedText(
@@ -675,12 +689,63 @@ internal fun GuidanceRemainingArc(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         ),
-                    modifier = CurvedModifier.padding(ArcPaddingValues(outer = 8.dp)),
+                    modifier = layout.labelModifier,
                 )
             }
         }
     }
 }
+
+internal data class GuidanceMapRemainingDisplayState(
+    val enabled: Boolean,
+    val guidanceActive: Boolean,
+    val paused: Boolean,
+    val offRoute: Boolean,
+    val guideBackToRouteActive: Boolean,
+    val suppressed: Boolean,
+)
+
+@Composable
+@Suppress("FunctionName")
+internal fun BoxScope.GuidanceMapRemainingOverlay(
+    state: TurnByTurnGuidanceState,
+    displayState: GuidanceMapRemainingDisplayState,
+    isMetric: Boolean,
+    edgePadding: Dp,
+) {
+    if (
+        !shouldShowGuidanceMapRemainingDetails(displayState) ||
+        state.distanceRemainingMeters == null
+    ) {
+        return
+    }
+    val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
+    GuidanceRemainingArc(
+        remainingMeters = state.distanceRemainingMeters,
+        estimatedRemainingSeconds = state.estimatedRemainingSeconds,
+        isMetric = isMetric,
+        layout =
+            GuidanceRemainingArcLayout(
+                distanceAnchor = 110f,
+                durationAnchor = 70f,
+                distanceAnchorType = if (rightToLeft) AnchorType.Start else AnchorType.End,
+                durationAnchorType = if (rightToLeft) AnchorType.End else AnchorType.Start,
+                labelModifier =
+                    CurvedModifier
+                        .padding(ArcPaddingValues(outer = edgePadding))
+                        .background(Color.Black.copy(alpha = 0.94f), cap = StrokeCap.Round)
+                        .padding(radial = 1.dp, angular = 1.dp),
+            ),
+    )
+}
+
+internal fun shouldShowGuidanceMapRemainingDetails(
+    displayState: GuidanceMapRemainingDisplayState,
+): Boolean =
+    displayState.enabled &&
+        (displayState.guidanceActive || displayState.paused) &&
+        (!displayState.offRoute || displayState.guideBackToRouteActive) &&
+        !displayState.suppressed
 
 @Composable
 @Suppress("FunctionName", "LongParameterList")

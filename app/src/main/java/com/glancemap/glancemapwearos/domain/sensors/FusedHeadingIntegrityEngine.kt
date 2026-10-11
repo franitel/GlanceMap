@@ -51,6 +51,8 @@ internal data class FusedAbsoluteHeadingSample(
     val liveErrorDeg: Float?,
     val conservativeErrorDeg: Float?,
     val atElapsedMs: Long,
+    val callbackArrivalAtElapsedMs: Long = atElapsedMs,
+    val sourceSampleId: Long? = null,
 )
 
 internal data class FusedHeadingIntegritySnapshot(
@@ -65,16 +67,22 @@ internal data class FusedHeadingIntegritySnapshot(
     val relativeWitnessAvailable: Boolean,
     val relativeWitnessSuppressed: Boolean,
     val relativeWitnessSupportsHighRate: Boolean,
+    val unresolvedIndependentDisagreement: Boolean,
     val relativeHorizontalProjection: Float?,
     val absoluteRelativeDisagreementDeg: Float?,
     val residualSpreadDeg: Float?,
     val quarantinedAbsoluteHeadingDeg: Float?,
     val quarantineActive: Boolean,
+    /** True when the current output is preserved for acquisition or quarantine recovery. */
+    val heldOutput: Boolean,
     val recoveryActive: Boolean,
     val recoveryCorrectionDeg: Float,
     val absoluteStepDeg: Float?,
     val absoluteStepIntervalMs: Long?,
     val relativeStepDeg: Float?,
+    /** A suspect absolute jump is frozen at its preserved anchor; general degradation is separate. */
+    val headingJumpHeld: Boolean = false,
+    val severeMagneticInterference: Boolean = false,
 )
 
 internal data class FusedHeadingIntegrityConfig(
@@ -127,6 +135,8 @@ private data class AbsoluteHeadingEvidence(
     val residualSpreadDeg: Float?,
     val absoluteSpreadDeg: Float?,
     val hardDisagreement: Boolean,
+    val liveAbsoluteConfidence: Boolean,
+    val conservativeAbsoluteConfidence: Boolean?,
     val strongAbsoluteConfidence: Boolean,
     val disagreementDeg: Float?,
     val residualDeg: Float?,
@@ -170,20 +180,32 @@ internal class FusedHeadingIntegrityEngine(
     private var magneticInterferenceSeen = false
     private var recoveryActive = false
     private var quarantineActive = false
+    private var heldOutput = false
     private var trusted = false
+    private var unresolvedIndependentDisagreement = false
+    private var unresolvedRebaselineSawCorroboratedTurn = false
     private var lastDisagreementDeg: Float? = null
     private var lastResidualSpreadDeg: Float? = null
     private var lastRecoveryCorrectionDeg = 0f
     private var quarantinedAbsoluteHeadingDeg: Float? = null
+
+    // This is the last map-safe heading, captured once when an F3 quarantine starts. It must
+    // never follow later suspect absolute samples, because it is the stationary recovery target.
+    private var quarantineAnchorHeadingDeg: Float? = null
     private var lastAbsoluteStepDeg: Float? = null
     private var lastAbsoluteStepIntervalMs: Long? = null
     private var lastRelativeStepDeg: Float? = null
     private var unverifiedFastTurnDirection = 0
     private var unverifiedFastTurnSampleCount = 0
+    private var unverifiedAcquisitionMotionDirection = 0
+    private var unverifiedAcquisitionMotionSampleCount = 0
     private val relativeHistory = ArrayDeque<TimedCircularValue>()
     private val residualWindow = ArrayDeque<TimedCircularValue>()
     private val absoluteWindow = ArrayDeque<TimedCircularValue>()
 
+    // Lifecycle resets and sensor callbacks run on different threads. Serialize the
+    // complete state transition, including window reads, trimming and snapshots.
+    @Synchronized
     fun reset(
         seedHeadingDeg: Float?,
         atElapsedMs: Long,
@@ -201,15 +223,20 @@ internal class FusedHeadingIntegrityEngine(
         relativeWitnessValidator.reset()
         recoveryActive = false
         quarantineActive = false
+        heldOutput = false
         trusted = false
+        unresolvedIndependentDisagreement = false
+        unresolvedRebaselineSawCorroboratedTurn = false
         lastDisagreementDeg = null
         lastResidualSpreadDeg = null
         lastRecoveryCorrectionDeg = 0f
         quarantinedAbsoluteHeadingDeg = null
+        quarantineAnchorHeadingDeg = null
         lastAbsoluteStepDeg = null
         lastAbsoluteStepIntervalMs = null
         lastRelativeStepDeg = null
         resetUnverifiedFastTurnEvidence()
+        resetUnverifiedAcquisitionMotion()
         residualWindow.clear()
         absoluteWindow.clear()
         if (clearSensorEvidence) {
@@ -229,6 +256,7 @@ internal class FusedHeadingIntegrityEngine(
         }
     }
 
+    @Synchronized
     fun onRelativeHeading(
         headingDeg: Float,
         horizontalProjection: Float = 1f,
@@ -245,6 +273,7 @@ internal class FusedHeadingIntegrityEngine(
         return buildSnapshot()
     }
 
+    @Synchronized
     fun onRelativeWitnessUnavailable(
         horizontalProjection: Float,
     ): FusedHeadingIntegritySnapshot {
@@ -255,6 +284,7 @@ internal class FusedHeadingIntegrityEngine(
         return buildSnapshot()
     }
 
+    @Synchronized
     fun onMagneticField(
         strengthUt: Float,
         atElapsedMs: Long,
@@ -263,9 +293,7 @@ internal class FusedHeadingIntegrityEngine(
             magneticFieldUt = strengthUt
             lastMagneticAtElapsedMs = atElapsedMs
 
-            val hardInvalid =
-                strengthUt < config.magneticHardMinimumUt ||
-                    strengthUt > config.magneticHardMaximumUt
+            val hardInvalid = isSevereField(strengthUt)
             val outsideNormal =
                 strengthUt < config.magneticNormalMinimumUt ||
                     strengthUt > config.magneticNormalMaximumUt
@@ -302,6 +330,7 @@ internal class FusedHeadingIntegrityEngine(
             }
     }
 
+    @Synchronized
     fun onAbsoluteHeading(sample: FusedAbsoluteHeadingSample): FusedHeadingIntegritySnapshot {
         val atElapsedMs = sample.atElapsedMs
         refreshMagneticStaleness(atElapsedMs)
@@ -315,25 +344,42 @@ internal class FusedHeadingIntegrityEngine(
         }
 
         val evidence = collectAbsoluteHeadingEvidence(sample)
+        val witnessWasSuppressed = relativeWitnessValidator.suppressed
         relativeWitnessValidator.update(evidence)
+        if (!witnessWasSuppressed && relativeWitnessValidator.suppressed) {
+            beginUnresolvedIndependentDisagreement()
+        }
+        val returnedToQuarantineAnchor = returnsToQuarantineAnchor(evidence)
         val correction =
             when (state) {
                 CompassTrackingState.ACQUIRING -> updateWhileAcquiring(evidence)
                 CompassTrackingState.TRACKING -> updateWhileTracking(evidence)
                 CompassTrackingState.DEGRADED -> updateWhileDegraded(evidence)
             }
+        observeUnresolvedRebaselineEvidence(evidence)
+        resolveUnresolvedIndependentDisagreementIfReady(evidence)
 
-        trusted =
-            state == CompassTrackingState.TRACKING &&
-            !recoveryActive &&
-            evidence.fieldAcceptable &&
-            evidence.strongAbsoluteConfidence
+        trusted = canTrustAbsoluteHeading(evidence, returnedToQuarantineAnchor)
         lastDisagreementDeg = evidence.disagreementDeg
         lastResidualSpreadDeg = evidence.residualSpreadDeg ?: evidence.absoluteSpreadDeg
         lastRecoveryCorrectionDeg = correction
         return buildSnapshot()
     }
 
+    private fun canTrustAbsoluteHeading(
+        evidence: AbsoluteHeadingEvidence,
+        returnedToQuarantineAnchor: Boolean,
+    ): Boolean =
+        state == CompassTrackingState.TRACKING &&
+            !recoveryActive &&
+            !quarantineActive &&
+            !unresolvedIndependentDisagreement &&
+            (!evidence.hardDisagreement || returnedToQuarantineAnchor) &&
+            evidence.fieldAcceptable &&
+            magneticQuality == CompassMagneticQuality.GOOD &&
+            evidence.strongAbsoluteConfidence
+
+    @Suppress("LongMethod") // Keeps the evidence snapshot assembled in one audited decision boundary.
     private fun collectAbsoluteHeadingEvidence(
         sample: FusedAbsoluteHeadingSample,
     ): AbsoluteHeadingEvidence {
@@ -371,7 +417,8 @@ internal class FusedHeadingIntegrityEngine(
         }
 
         val fieldAcceptable = magneticFieldAcceptable()
-        val strongAbsoluteConfidence = hasStrongAbsoluteConfidence(sample)
+        val absoluteConfidence = resolveAbsoluteConfidence(sample)
+        val strongAbsoluteConfidence = absoluteConfidence.strong
         val disagreementEnterDeg = disagreementEnterThresholdDeg(strongAbsoluteConfidence)
         val hardDisagreement =
             when {
@@ -391,6 +438,8 @@ internal class FusedHeadingIntegrityEngine(
             residualSpreadDeg = residualSpreadDeg,
             absoluteSpreadDeg = absoluteSpreadDeg,
             hardDisagreement = hardDisagreement,
+            liveAbsoluteConfidence = absoluteConfidence.live,
+            conservativeAbsoluteConfidence = absoluteConfidence.conservative,
             strongAbsoluteConfidence = strongAbsoluteConfidence,
             disagreementDeg = disagreementDeg,
             residualDeg = movement.residualDeg,
@@ -443,12 +492,15 @@ internal class FusedHeadingIntegrityEngine(
         )
     }
 
+    @Synchronized
     fun snapshot(): FusedHeadingIntegritySnapshot = buildSnapshot()
 
     private fun updateWhileAcquiring(evidence: AbsoluteHeadingEvidence): Float =
         when {
             !evidence.fieldAcceptable -> {
                 reason = unavailableMagneticReason()
+                resetUnverifiedAcquisitionMotion()
+                heldOutput = renderHeadingDeg != null
                 0f
             }
             renderHeadingDeg == null -> {
@@ -456,6 +508,7 @@ internal class FusedHeadingIntegrityEngine(
                 // renderable immediately. Integrity validation continues before TRACKING.
                 renderHeadingDeg = evidence.absoluteHeadingDeg
                 reason = CompassTrackingReason.ABSOLUTE_WINDOW_UNSTABLE
+                heldOutput = false
                 0f
             }
             else -> {
@@ -475,13 +528,23 @@ internal class FusedHeadingIntegrityEngine(
                         evidenceSpread != null &&
                         evidenceSpread <= config.acquisitionResidualSpreadDeg
                 if (!evidenceReady) {
-                    reason = CompassTrackingReason.ABSOLUTE_WINDOW_UNSTABLE
+                    if (observeUnverifiedAcquisitionMotion(evidence)) {
+                        // Without a usable relative witness, keep the provider estimate bounded
+                        // but do not freeze a genuine, coherent turn at the wake seed.
+                        renderHeadingDeg = moveTowardFusedHeading(evidence)
+                        reason = CompassTrackingReason.ABSOLUTE_WINDOW_UNSTABLE
+                        heldOutput = false
+                    } else {
+                        reason = CompassTrackingReason.ABSOLUTE_WINDOW_UNSTABLE
+                        heldOutput = true
+                    }
                     0f
                 } else {
                     // Preserve the previous rendered heading until the new provider has
                     // established a stable reference. A first fused sample can be far from
                     // the last known heading while its magnetic integrity is still unknown.
                     renderHeadingDeg = moveTowardFusedHeading(evidence)
+                    resetUnverifiedAcquisitionMotion()
                     completeAcquisition()
                 }
             }
@@ -493,7 +556,9 @@ internal class FusedHeadingIntegrityEngine(
         reason = CompassTrackingReason.STABLE
         recoveryActive = false
         quarantineActive = false
+        heldOutput = false
         quarantinedAbsoluteHeadingDeg = null
+        quarantineAnchorHeadingDeg = null
         return 0f
     }
 
@@ -505,25 +570,40 @@ internal class FusedHeadingIntegrityEngine(
             )
             renderHeadingDeg = moveTowardFusedHeading(evidence)
             0f
-        } else if (shouldHoldUnverifiedHeadingJump(evidence)) {
-            // A weak Google estimate must not turn one unconfirmed provider jump into a visible
-            // map spin. Hold only the suspect samples; the next coherent sample resumes normally.
-            reason = CompassTrackingReason.ABSOLUTE_RELATIVE_DISAGREEMENT
-            trusted = false
+        } else if (returnsToQuarantineAnchor(evidence)) {
+            // A corrected absolute provider can return to the established map-safe heading while
+            // the watch stays still. Do not require a relative turn for that recovery path.
+            updateTrackingAnchor(evidence)
+            reason = CompassTrackingReason.STABLE
             recoveryActive = false
-            quarantineActive = true
-            quarantinedAbsoluteHeadingDeg = evidence.absoluteHeadingDeg
+            quarantineActive = false
+            heldOutput = false
+            quarantinedAbsoluteHeadingDeg = null
+            quarantineAnchorHeadingDeg = null
             resetUnverifiedFastTurnEvidence()
             0f
+        } else if (shouldHoldUnverifiedHeadingJump(evidence)) {
+            // Provider confidence cannot override contradictory independent motion. Hold only
+            // suspect samples; an anchor return or corroborated correction can release them.
+            holdUnverifiedHeadingJump(evidence)
         } else {
             updateTrackingAnchor(evidence)
             renderHeadingDeg = moveTowardFusedHeading(evidence)
             reason = CompassTrackingReason.STABLE
             recoveryActive = false
             quarantineActive = false
+            heldOutput = false
             quarantinedAbsoluteHeadingDeg = null
+            quarantineAnchorHeadingDeg = null
             0f
         }
+
+    private fun returnsToQuarantineAnchor(evidence: AbsoluteHeadingEvidence): Boolean {
+        val anchorHeadingDeg = quarantineAnchorHeadingDeg ?: return false
+        return quarantineActive &&
+            abs(shortestAngleDiffDeg(evidence.absoluteHeadingDeg, anchorHeadingDeg)) <=
+            config.trackingDisagreementExitDeg
+    }
 
     private fun shouldHoldUnverifiedHeadingJump(evidence: AbsoluteHeadingEvidence): Boolean {
         val renderedHeading = renderHeadingDeg
@@ -544,13 +624,101 @@ internal class FusedHeadingIntegrityEngine(
         val relativeDisagreement =
             disagreement != null &&
                 evidence.relativeStepDeg != null &&
-                disagreement >= config.weakConfidenceDisagreementEnterDeg
-        return renderedHeading != null &&
-            renderedDeltaDeg != null &&
-            renderedDeltaDeg >= config.unverifiedHeadingJumpHoldDeg &&
-            !evidence.strongAbsoluteConfidence &&
-            (relativeDisagreement || unsupportedImplausibleStep)
+                disagreement >= disagreementEnterThresholdDeg(evidence.strongAbsoluteConfidence)
+        val unresolvedQuarantine =
+            quarantineAnchorHeadingDeg != null &&
+                renderedHeading != null &&
+                !hasCorroboratedCorrection(evidence)
+        return unresolvedQuarantine ||
+            (
+                renderedHeading != null &&
+                    renderedDeltaDeg != null &&
+                    renderedDeltaDeg >= config.unverifiedHeadingJumpHoldDeg &&
+                    (relativeDisagreement || unsupportedImplausibleStep)
+            )
     }
+
+    private fun holdUnverifiedHeadingJump(evidence: AbsoluteHeadingEvidence): Float {
+        reason =
+            if (evidence.fieldAcceptable) {
+                CompassTrackingReason.ABSOLUTE_RELATIVE_DISAGREEMENT
+            } else {
+                unavailableMagneticReason()
+            }
+        trusted = false
+        recoveryActive = false
+        if (quarantineAnchorHeadingDeg == null) {
+            quarantineAnchorHeadingDeg = renderHeadingDeg
+        }
+        quarantineActive = true
+        heldOutput = true
+        quarantinedAbsoluteHeadingDeg = evidence.absoluteHeadingDeg
+        resetUnverifiedFastTurnEvidence()
+        return 0f
+    }
+
+    private fun hasCorroboratedCorrection(evidence: AbsoluteHeadingEvidence): Boolean =
+        evidence.absoluteStepDeg != null &&
+            abs(evidence.absoluteStepDeg) >= CORROBORATED_STEP_MIN_DEG &&
+            isMeaningfulRelativeHeadingStep(evidence.relativeStepDeg) &&
+            evidence.stepDisagreementDeg != null &&
+            !evidence.hardDisagreement
+
+    private fun beginUnresolvedIndependentDisagreement() {
+        // The suppression threshold establishes a material independent contradiction. Start the
+        // recovery evidence window after that boundary so old absolute or relative history cannot
+        // silently re-authorize either source.
+        unresolvedIndependentDisagreement = true
+        unresolvedRebaselineSawCorroboratedTurn = false
+        trackingResidualAnchorDeg = null
+        residualWindow.clear()
+        absoluteWindow.clear()
+    }
+
+    private fun observeUnresolvedRebaselineEvidence(evidence: AbsoluteHeadingEvidence) {
+        if (
+            unresolvedIndependentDisagreement &&
+            !unresolvedRebaselineSawCorroboratedTurn &&
+            hasCorroboratedCorrection(evidence)
+        ) {
+            unresolvedRebaselineSawCorroboratedTurn = true
+            // Begin the fresh baseline at the first corroborated physical turn, excluding every
+            // earlier post-suppression sample whose absolute source is still unresolved.
+            residualWindow.clear()
+            absoluteWindow.clear()
+            appendEvidence(
+                absoluteHeadingDeg = evidence.absoluteHeadingDeg,
+                residualDeg = evidence.residualDeg,
+                atElapsedMs = evidence.atElapsedMs,
+            )
+        }
+    }
+
+    private fun resolveUnresolvedIndependentDisagreementIfReady(evidence: AbsoluteHeadingEvidence) {
+        if (!canResolveUnresolvedIndependentDisagreement(evidence)) return
+        val rebaselineReady =
+            residualWindow.size >= config.acquisitionMinimumSamples &&
+                windowAgeMs(residualWindow, evidence.atElapsedMs) >= config.recoveryEvidenceWindowMs &&
+                circularWindowSpreadDeg(residualWindow)?.let {
+                    it <= config.recoveryResidualSpreadDeg
+                } == true
+        if (!rebaselineReady) return
+
+        unresolvedIndependentDisagreement = false
+        unresolvedRebaselineSawCorroboratedTurn = false
+        trackingResidualAnchorDeg = residualWindow.lastOrNull()?.valueDeg
+        relativeWitnessValidator.rebaseline()
+    }
+
+    private fun canResolveUnresolvedIndependentDisagreement(evidence: AbsoluteHeadingEvidence): Boolean =
+        when {
+            !unresolvedIndependentDisagreement -> false
+            !unresolvedRebaselineSawCorroboratedTurn -> false
+            state != CompassTrackingState.TRACKING -> false
+            !evidence.fieldAcceptable -> false
+            evidence.hardDisagreement -> false
+            else -> freshRelativeHeading(evidence.atElapsedMs) != null
+        }
 
     private fun updateTrackingAnchor(evidence: AbsoluteHeadingEvidence) {
         val residualDeg = evidence.residualDeg
@@ -571,6 +739,12 @@ internal class FusedHeadingIntegrityEngine(
     }
 
     private fun updateWhileDegraded(evidence: AbsoluteHeadingEvidence): Float {
+        if (!returnsToQuarantineAnchor(evidence) && shouldHoldUnverifiedHeadingJump(evidence)) {
+            return holdUnverifiedHeadingJump(evidence)
+        }
+        // A jump hold releases only on an anchor return or a corroborated correction. Magnetic
+        // degradation alone still permits bounded motion when there is no suspect jump to hold.
+        quarantineAnchorHeadingDeg = null
         renderHeadingDeg = moveTowardFusedHeading(evidence)
         return when {
             !evidence.fieldAcceptable -> {
@@ -620,6 +794,7 @@ internal class FusedHeadingIntegrityEngine(
         trackingResidualAnchorDeg = residualWindow.lastOrNull()?.valueDeg
         recoveryActive = false
         quarantineActive = false
+        heldOutput = false
         quarantinedAbsoluteHeadingDeg = null
         return 0f
     }
@@ -684,6 +859,43 @@ internal class FusedHeadingIntegrityEngine(
         unverifiedFastTurnSampleCount = 0
     }
 
+    private fun observeUnverifiedAcquisitionMotion(evidence: AbsoluteHeadingEvidence): Boolean {
+        val stepDeg = evidence.absoluteStepDeg
+        val rateDegPerSec =
+            stepDeg?.let {
+                abs(it) * 1_000f / evidence.elapsedSinceAbsoluteMs.coerceAtLeast(1L)
+            }
+        // The absolute-only disagreement threshold is not an independent contradiction: a
+        // plausible turn can cross it between low-power samples. Keep actual witness conflicts
+        // blocking, and require nonzero motion before counting a same-direction step.
+        val independentContradiction = evidence.disagreementDeg != null && evidence.hardDisagreement
+        val eligible =
+            !hasRelativeEvidence(evidence.atElapsedMs) &&
+                stepDeg != null &&
+                abs(stepDeg) > 0f &&
+                abs(stepDeg) < config.unverifiedHeadingJumpHoldDeg &&
+                rateDegPerSec != null &&
+                rateDegPerSec <= config.unverifiedHeadingJumpMaximumRateDegPerSec &&
+                !independentContradiction
+        if (!eligible) {
+            resetUnverifiedAcquisitionMotion()
+            return false
+        }
+        val direction = if (requireNotNull(stepDeg) > 0f) 1 else -1
+        if (direction == unverifiedAcquisitionMotionDirection) {
+            unverifiedAcquisitionMotionSampleCount += 1
+        } else {
+            unverifiedAcquisitionMotionDirection = direction
+            unverifiedAcquisitionMotionSampleCount = 1
+        }
+        return unverifiedAcquisitionMotionSampleCount >= config.unverifiedFusedFastTurnMinimumSamples
+    }
+
+    private fun resetUnverifiedAcquisitionMotion() {
+        unverifiedAcquisitionMotionDirection = 0
+        unverifiedAcquisitionMotionSampleCount = 0
+    }
+
     private fun disagreementEnterThresholdDeg(strongAbsoluteConfidence: Boolean): Float =
         if (strongAbsoluteConfidence) {
             config.trackingDisagreementEnterDeg
@@ -701,6 +913,7 @@ internal class FusedHeadingIntegrityEngine(
         quarantineActive = true
         trusted = false
         quarantinedAbsoluteHeadingDeg = quarantinedHeadingDeg
+        // Sensor interference must not erase a jump hold established by independent evidence.
         residualWindow.clear()
         absoluteWindow.clear()
     }
@@ -711,16 +924,23 @@ internal class FusedHeadingIntegrityEngine(
         atElapsedMs: Long,
     ) {
         absoluteWindow.addLast(TimedCircularValue(atElapsedMs, absoluteHeadingDeg))
-        val evidenceRetentionMs =
-            maxOf(config.acquisitionWindowMs, config.recoveryEvidenceWindowMs) +
-                EVIDENCE_WINDOW_RETENTION_SLACK_MS
-        trimWindow(absoluteWindow, atElapsedMs, evidenceRetentionMs)
+        // With a usable witness, age out startup variation without shortening recovery evidence.
+        val evidenceWindowMs =
+            if (state == CompassTrackingState.ACQUIRING && hasRelativeEvidence(atElapsedMs)) {
+                config.acquisitionWindowMs
+            } else {
+                maxOf(config.acquisitionWindowMs, config.recoveryEvidenceWindowMs)
+            }
+        val evidenceRetentionMs = evidenceWindowMs + EVIDENCE_WINDOW_RETENTION_SLACK_MS
+        val minimumSamples = if (state == CompassTrackingState.ACQUIRING) config.acquisitionMinimumSamples else 0
+        trimWindow(absoluteWindow, atElapsedMs, evidenceRetentionMs, minimumSamples)
         if (residualDeg != null) {
             residualWindow.addLast(TimedCircularValue(atElapsedMs, residualDeg))
             trimWindow(
                 residualWindow,
                 atElapsedMs,
                 evidenceRetentionMs,
+                minimumSamples,
             )
         }
     }
@@ -776,6 +996,10 @@ internal class FusedHeadingIntegrityEngine(
         magneticQuality == CompassMagneticQuality.GOOD ||
             magneticQuality == CompassMagneticQuality.UNAVAILABLE
 
+    private fun isSevereField(
+        fieldUt: Float,
+    ): Boolean = fieldUt < config.magneticHardMinimumUt || fieldUt > config.magneticHardMaximumUt
+
     private fun unavailableMagneticReason(): CompassTrackingReason =
         if (magneticQuality == CompassMagneticQuality.INTERFERENCE) {
             CompassTrackingReason.MAGNETIC_INTERFERENCE
@@ -783,13 +1007,23 @@ internal class FusedHeadingIntegrityEngine(
             CompassTrackingReason.RECOVERING
         }
 
-    private fun hasStrongAbsoluteConfidence(sample: FusedAbsoluteHeadingSample): Boolean {
-        val liveTrusted = sample.liveErrorDeg?.let { it.isFinite() && it in 0f..config.strongLiveErrorDeg } == true
-        val conservativeTrusted =
-            sample.conservativeErrorDeg?.let {
-                it.isFinite() && it in 0f..config.strongConservativeErrorDeg
+    private fun resolveAbsoluteConfidence(sample: FusedAbsoluteHeadingSample): AbsoluteConfidence {
+        val liveTrusted =
+            sample.liveErrorDeg?.let {
+                it.isFinite() && it in 0f..config.strongLiveErrorDeg
             } == true
-        return liveTrusted || conservativeTrusted
+        val conservative =
+            sample.conservativeErrorDeg?.takeIf { it.isFinite() && it >= 0f }?.let {
+                it <= config.strongConservativeErrorDeg
+            }
+        // A known conservative disagreement invalidates the live estimate for trust and for
+        // high-confidence contradiction thresholds. Missing conservative metadata remains
+        // renderable, but it is never enough to establish strong/trusted output on its own.
+        return AbsoluteConfidence(
+            live = liveTrusted,
+            conservative = conservative,
+            strong = liveTrusted && conservative == true,
+        )
     }
 
     private fun buildSnapshot(): FusedHeadingIntegritySnapshot =
@@ -805,20 +1039,36 @@ internal class FusedHeadingIntegrityEngine(
             relativeWitnessAvailable = relativeWitnessValidator.available,
             relativeWitnessSuppressed = relativeWitnessValidator.suppressed,
             relativeWitnessSupportsHighRate = relativeWitnessValidator.supportsHighRate,
+            unresolvedIndependentDisagreement = unresolvedIndependentDisagreement,
             relativeHorizontalProjection = relativeWitnessValidator.horizontalProjection,
             absoluteRelativeDisagreementDeg = lastDisagreementDeg,
             residualSpreadDeg = lastResidualSpreadDeg ?: circularWindowSpreadDeg(residualWindow),
             quarantinedAbsoluteHeadingDeg = quarantinedAbsoluteHeadingDeg,
             quarantineActive = quarantineActive,
+            heldOutput = heldOutput || quarantineActive,
             recoveryActive = recoveryActive,
             recoveryCorrectionDeg = lastRecoveryCorrectionDeg,
             absoluteStepDeg = lastAbsoluteStepDeg,
             absoluteStepIntervalMs = lastAbsoluteStepIntervalMs,
             relativeStepDeg = lastRelativeStepDeg,
+            headingJumpHeld = quarantineAnchorHeadingDeg != null,
+            severeMagneticInterference =
+                magneticQuality == CompassMagneticQuality.INTERFERENCE &&
+                    magneticFieldUt?.let(::isSevereField) == true,
         )
 }
 
-/** Keeps the optional game-RV witness from influencing the heading rendered by Google Fused. */
+private data class AbsoluteConfidence(
+    val live: Boolean,
+    val conservative: Boolean?,
+    val strong: Boolean,
+)
+
+/**
+ * Keeps the optional game-RV witness from influencing the heading rendered by Google Fused.
+ * Availability means samples are still arriving; suppression makes those samples non-controlling
+ * until fresh corroborated evidence re-baselines the witness.
+ */
 private class RelativeHeadingWitnessValidator(
     private val config: FusedHeadingIntegrityConfig,
 ) {
@@ -845,7 +1095,7 @@ private class RelativeHeadingWitnessValidator(
 
     fun onHeading(horizontalProjection: Float) {
         this.horizontalProjection = horizontalProjection.takeIf(Float::isFinite)
-        available = !suppressed
+        available = true
     }
 
     fun onUnavailable(horizontalProjection: Float) {
@@ -864,8 +1114,14 @@ private class RelativeHeadingWitnessValidator(
     }
 
     private fun markSuppressed() {
-        available = false
         supportsHighRate = false
+    }
+
+    fun rebaseline() {
+        suppressed = false
+        supportsHighRate = false
+        disagreementSamples = 0
+        firstDisagreementAtElapsedMs = 0L
     }
 
     private fun clearTurnValidation() {
@@ -907,8 +1163,9 @@ private fun trimWindow(
     values: ArrayDeque<TimedCircularValue>,
     atElapsedMs: Long,
     windowMs: Long,
+    minimumSamples: Int = 0,
 ) {
-    while (values.isNotEmpty() && atElapsedMs - values.first().atElapsedMs > windowMs) {
+    while (values.size > minimumSamples && atElapsedMs - values.first().atElapsedMs > windowMs) {
         values.removeFirst()
     }
 }
@@ -951,6 +1208,11 @@ private fun maxOfNullable(
         else -> maxOf(first, second)
     }
 
+internal fun isMeaningfulRelativeHeadingStep(
+    relativeStepDeg: Float?,
+): Boolean = relativeStepDeg?.let { abs(it) >= CORROBORATED_STEP_MIN_DEG } == true
+
+private const val CORROBORATED_STEP_MIN_DEG = 1f
 private const val TRACKING_ANCHOR_ADAPTATION_ALPHA = 0.01f
 private const val MAX_CONTINUITY_STEP_INTERVAL_MS = 250L
 private const val RELATIVE_HISTORY_WINDOW_MS = 1_000L

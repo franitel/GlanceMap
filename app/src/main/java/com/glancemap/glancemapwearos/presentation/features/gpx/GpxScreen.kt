@@ -37,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +54,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import androidx.navigation.NavHostController
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.ScalingLazyListAnchorType
@@ -66,6 +70,7 @@ import androidx.wear.compose.material3.Text
 import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
+import com.glancemap.glancemapwearos.presentation.features.navigate.LocationViewModel
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingRecapMetric
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingRecapMetricsGrid
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.moveLabelAfter
@@ -82,10 +87,16 @@ import com.glancemap.glancemapwearos.presentation.ui.WearInfoDialog
 import com.glancemap.glancemapwearos.presentation.ui.WearScreenSize
 import com.glancemap.glancemapwearos.presentation.ui.rememberWearAdaptiveSpec
 import com.glancemap.glancemapwearos.presentation.ui.rememberWearScreenSize
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+
+internal fun CoroutineScope.launchGpxGuidanceCompletion(
+    lifecycle: Lifecycle,
+    onComplete: () -> Unit,
+): Job = launch { lifecycle.withResumed(onComplete) }
 
 private enum class GpxListMode(
     val storedPage: String,
@@ -129,22 +140,30 @@ private enum class GpxListMode(
     }
 }
 
+// Existing GPX actions share list-mode and dialog state; splitting them risks changing their established interactions.
+@Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
 @Composable
 fun GpxScreen(
     navController: NavHostController,
     gpxViewModel: GpxViewModel,
+    locationViewModel: LocationViewModel,
     isMetric: Boolean,
     autoStartRecordingWithGuidance: Boolean = false,
     recordingActiveOrSaving: Boolean = false,
     onStartRecording: () -> Unit = {},
 ) {
+    val guidanceCompletionScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val screenSize = rememberWearScreenSize()
     val adaptive = rememberWearAdaptiveSpec()
     val gpxFiles by gpxViewModel.gpxFiles.collectAsState()
     val lastVisitedGpxListPage by gpxViewModel.lastVisitedGpxListPage.collectAsState()
     val turnByTurnGuidanceSession by gpxViewModel.turnByTurnGuidanceSession.collectAsState()
     val elevationProfileUiState by gpxViewModel.elevationProfileUiState.collectAsState()
+    val elevationProfileLocationMarker by gpxViewModel.elevationProfileLocationMarker.collectAsState()
     val exportUiState by gpxViewModel.exportUiState.collectAsState()
+    val currentLocation by locationViewModel.currentLocation.collectAsState()
+    val gpsSignalSnapshot by locationViewModel.gpsSignalSnapshot.collectAsState()
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var isSendMode by remember { mutableStateOf(false) }
@@ -177,6 +196,24 @@ fun GpxScreen(
                 }
             }
         }
+
+    LaunchedEffect(elevationProfileUiState?.trackPath) {
+        if (elevationProfileUiState != null) {
+            locationViewModel.requestImmediateLocation(source = "ui_gpx_elevation_profile")
+        }
+    }
+    LaunchedEffect(
+        elevationProfileUiState?.trackPath,
+        currentLocation,
+        gpsSignalSnapshot.lastFixFresh,
+    ) {
+        if (elevationProfileUiState != null) {
+            gpxViewModel.updateElevationProfileLocation(
+                location = currentLocation,
+                hasFreshFix = gpsSignalSnapshot.lastFixFresh,
+            )
+        }
+    }
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val helpPrefs =
@@ -382,37 +419,41 @@ fun GpxScreen(
         )
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         gpxViewModel.startTurnByTurnGuidance(gpxFile.path) { result ->
-            val elapsedMs = (SystemClock.elapsedRealtime() - tapElapsedMs).coerceAtLeast(0L)
-            if (guidanceStartingPath == gpxFile.path) {
-                guidanceStartingPath = null
-            }
-            DebugTelemetry.log(
-                "TurnByTurnStart",
-                "event=tap_complete success=${result.isSuccess} elapsedMs=$elapsedMs file=${gpxFile.path.telemetryToken()}",
-            )
-            result
-                .onSuccess { startResult ->
-                    if (autoStartRecordingWithGuidance && !recordingActiveOrSaving) {
-                        onStartRecording()
-                    }
-                    val warning = startResult.warningMessage
-                    if (warning != null) {
-                        guidanceMessageTitle = "BRouter unavailable"
-                        guidanceMessageBody = warning
-                        navigateAfterGuidanceMessage = true
-                    } else {
-                        navController.navigate(WatchRoutes.NAVIGATE) {
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
-                }.onFailure { error ->
-                    guidanceMessageTitle = "Guidance failed"
-                    guidanceMessageBody =
-                        error.localizedMessage?.takeIf { it.isNotBlank() }
-                            ?: "The GPX could not be started for guidance."
-                    navigateAfterGuidanceMessage = false
+            // Guidance preparation outlives this screen. Only its live, resumed UI
+            // may navigate or act on the completion; disposal cancels this scope.
+            guidanceCompletionScope.launchGpxGuidanceCompletion(lifecycleOwner.lifecycle) {
+                val elapsedMs = (SystemClock.elapsedRealtime() - tapElapsedMs).coerceAtLeast(0L)
+                if (guidanceStartingPath == gpxFile.path) {
+                    guidanceStartingPath = null
                 }
+                DebugTelemetry.log(
+                    "TurnByTurnStart",
+                    "event=tap_complete success=${result.isSuccess} elapsedMs=$elapsedMs file=${gpxFile.path.telemetryToken()}",
+                )
+                result
+                    .onSuccess { startResult ->
+                        if (autoStartRecordingWithGuidance && !recordingActiveOrSaving) {
+                            onStartRecording()
+                        }
+                        val warning = startResult.warningMessage
+                        if (warning != null) {
+                            guidanceMessageTitle = "BRouter unavailable"
+                            guidanceMessageBody = warning
+                            navigateAfterGuidanceMessage = true
+                        } else {
+                            navController.navigate(WatchRoutes.NAVIGATE) {
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    }.onFailure { error ->
+                        guidanceMessageTitle = "Guidance failed"
+                        guidanceMessageBody =
+                            error.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "The GPX could not be started for guidance."
+                        navigateAfterGuidanceMessage = false
+                    }
+            }
         }
     }
 
@@ -487,6 +528,7 @@ fun GpxScreen(
         elevationProfileUiState?.let { profile ->
             GpxElevationProfileDialog(
                 profile = profile,
+                locationMarker = elevationProfileLocationMarker,
                 isMetric = isMetric,
                 onDismiss = gpxViewModel::dismissElevationProfile,
             )
@@ -917,7 +959,7 @@ private fun ActivityDetailsDialog(
     }
 }
 
-private fun activityDetailsMetrics(
+internal fun activityDetailsMetrics(
     gpxFile: GpxFileState,
     isMetric: Boolean,
     fallbackDistanceValue: String,
@@ -927,7 +969,7 @@ private fun activityDetailsMetrics(
     fallbackElevationLossValue: String,
     fallbackElevationLossUnit: String,
 ): List<RecordingRecapMetric> {
-    val summary = gpxFile.activitySummary
+    val summary = gpxFile.summaryForGpxDetails()
     if (summary == null) {
         return listOf(
             recordingRecapMetric("Dist", fallbackDistanceValue, fallbackDistanceUnit),
