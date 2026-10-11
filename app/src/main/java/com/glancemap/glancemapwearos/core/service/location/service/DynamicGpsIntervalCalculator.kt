@@ -50,7 +50,7 @@ class DynamicGpsIntervalCalculator {
         const val MAX_INTERVAL_MS = 10_000L
 
         /** A fix must be this far from the previous fix to contribute a derived-speed sample. */
-        const val MIN_DERIVED_SPEED_DISTANCE_M = 3.0
+        const val MIN_DERIVED_SPEED_DISTANCE_M = 1.0
     }
 
     // Smoothed speed signal (m/s). Starts at walking zone pace.

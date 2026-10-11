@@ -48,6 +48,7 @@
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
@@ -116,6 +117,11 @@
             android:name=".core.service.ChannelTransferForegroundService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
+
+        <service
+            android:name=".core.service.transfer.ble.BleTransferService"
+            android:exported="true"
+            android:foregroundServiceType="connectedDevice" />
 
         <service
             android:name=".presentation.features.download.OamDownloadForegroundService"
