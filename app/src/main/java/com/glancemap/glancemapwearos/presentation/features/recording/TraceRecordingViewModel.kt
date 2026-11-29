@@ -347,7 +347,6 @@ class TraceRecordingViewModel(
     private var lastDraftPersistElapsedMs = Long.MIN_VALUE
     private val draftPersistMutex = Mutex()
     private var pendingDraftPersistJob: Job? = null
-    private var lastDraftPersistElapsedMs = Long.MIN_VALUE
 
     init {
         settingsRepository.recordingSampleIntervalSeconds
@@ -1013,68 +1012,12 @@ class TraceRecordingViewModel(
                 bypassedForSegmentStart = !motionResult.accepted && pendingSegmentStartReason != null,
             )
         }
-        if (!motionResult.accepted && pendingSegmentStartReason == null) {
-            suppressedJitterPointCount += 1
-            suppressedJitterDistanceMeters += motionResult.displacementMeters
-            if (suppressedJitterPointCount <= 10 ||
-                suppressedJitterPointCount % RECORDING_JITTER_TELEMETRY_INTERVAL == 0
-            ) {
-                DebugTelemetry.log(
-                    "TraceRecording",
-                    {
-                        "event=motion_${motionResult.status.name.lowercase(Locale.ROOT)} " +
-                            "reason=${motionResult.reason.name.lowercase(Locale.ROOT)} " +
-                            "measurementTimeMs=${livePoint.timeMillis} " +
-                            "measurementElapsedMs=$sampleElapsedMs " +
-                            "count=$suppressedJitterPointCount " +
-                            "distanceMeters=${motionResult.displacementMeters.formatTelemetry(1)} " +
-                            "totalDistanceMeters=${suppressedJitterDistanceMeters.formatTelemetry(1)} " +
-                            "stationaryRadiusMeters=${
-                                motionResult.evidence.stationaryRadiusMeters?.formatTelemetry(1) ?: "na"
-                            } " +
-                            "speedMps=${livePoint.speedMps?.formatTelemetry(2) ?: "na"} " +
-                            "accuracyMeters=${livePoint.accuracyMeters?.formatTelemetry(1) ?: "na"} " +
-                            "filterAccuracyMeters=${filterAccuracyMeters?.formatTelemetry(1) ?: "na"} " +
-                            "watchGpsAccuracyFloor=$watchGpsAccuracyFloorActive " +
-                            "speedAboveThreshold=${motionResult.evidence.speedAboveThreshold} " +
-                            "speedCredible=${motionResult.evidence.reportedSpeedCredible} " +
-                            "stepDataAvailable=${motionResult.evidence.stepDataAvailable} " +
-                            "stepsAdvanced=${motionResult.evidence.stepsAdvanced} " +
-                            "stepsUnchanged=${motionResult.evidence.stepsUnchanged} " +
-                            "cadenceDataAvailable=${motionResult.evidence.cadenceDataAvailable} " +
-                            "cadenceShowsMotion=${motionResult.evidence.cadenceShowsMotion} " +
-                            "stepCount=${sensorMetricsAtFix?.stepCount ?: -1} " +
-                            "cadenceSpm=${sensorMetricsAtFix?.cadenceSpm ?: -1}"
-                    },
-                )
-            }
-            if (motionResult.reason == RecordingMotionReason.STATIONARY_JITTER) {
-                completeTerminalLocationRefreshAfterResolvedCandidate(
-                    candidateElapsedMillis = callbackElapsedMs,
-                    resolution = "stationary",
-                )
-            }
-            return null
-        }
-        if (motionResult.reason == RecordingMotionReason.DELAYED_DELIVERY_RECOVERY) {
-            DebugTelemetry.log(
-                "TraceRecording",
-                {
-                    "event=motion_delayed_delivery_recovery " +
-                        "acceptedPointGapMs=$elapsedSinceAcceptedMs " +
-                        "liveCallbackGapMs=$liveCallbackGapMillis " +
-                        "gapExpectedIntervalMs=${callbackGapTiming.expectedIntervalMillis} " +
-                        "currentEffectiveIntervalMs=$latestEffectiveRecordingSamplingIntervalMs " +
-                        "endpointDisplacementM=${motionResult.displacementMeters.formatTelemetry(1)} " +
-                        "previousSpeedMps=${previousRecordedPoint?.speedMps?.formatTelemetry(2) ?: "na"} " +
-                        "currentSpeedMps=${livePoint.speedMps?.formatTelemetry(2) ?: "na"} " +
-                        "accuracyMeters=${livePoint.accuracyMeters?.formatTelemetry(1) ?: "na"}"
-                },
-            )
-        }
-        if (!motionResult.accepted) {
-            recordingMovementConfidenceGate.reset()
-        }
+        // Ghostracer-style filtering: accept every GPS fix that passes the accuracy gate.
+        // The motion confidence gate used to reject slow/jittery points as "stationary",
+        // which dropped most points during real walks. We keep evaluating motionResult
+        // for telemetry only, but it no longer blocks point acceptance.
+        // See RECORDING_FILTER_ANALYSIS.md for the full analysis.
+        recordingPointDensityTelemetry.observeSmartTrackDecision(motionResult)
         val fixQualityStartedAtElapsedMs =
             RecordingScreenOffDiagnostics.start()
         val fixQualityResult =
@@ -1644,7 +1587,6 @@ class TraceRecordingViewModel(
                 )
             }
         }
-        val integratedDistanceMeters = updateExternalSpeedIntegration(metrics)
         val integratedDistanceMeters =
             if (metrics.externalSpeedUpdatedAtMillis > previousMetrics.externalSpeedUpdatedAtMillis) {
                 updateExternalSpeedIntegration(metrics)
@@ -1785,14 +1727,6 @@ class TraceRecordingViewModel(
                 "activeDurationMs=${recordingActiveDurationMillis(state, nowMillis)} " +
                 "vibratorAvailable=$vibrated",
         )
-        // TTS: speak recording progress milestones aloud.
-        val spokenText = recordingProgressSpokenText(triggers, recordingProgressVibrationSettings)
-        if (spokenText.isNotBlank()) {
-            RecordingGuidanceVoice.speak(runtimeDependencies.applicationContext!!, spokenText)
-        }
-    }
-
-    private fun syncRecordingProgressVibrationTimer() {
         // TTS: speak recording progress milestones aloud.
         val spokenText = recordingProgressSpokenText(triggers, recordingProgressVibrationSettings)
         if (spokenText.isNotBlank()) {
@@ -2280,13 +2214,6 @@ class TraceRecordingViewModel(
             "TraceRecording",
             "event=discard reason=user ${recordingSummaryTokens(state, System.currentTimeMillis())}",
         )
-    }
-
-    override fun onCleared() {
-        pendingTerminalLocationRefreshTimeout?.cancel()
-        pendingTerminalLocationRefreshTimeout = null
-        terminalLocationRefresh.clear()
-        super.onCleared()
     }
 
     @Suppress("LongMethod")
@@ -3462,6 +3389,9 @@ class TraceRecordingViewModel(
     private fun effectiveSampleIntervalSeconds(): Int = sampleIntervalSeconds.takeIf { it > 0 } ?: SettingsRepository.DEFAULT_RECORDING_SAMPLE_INTERVAL_SECONDS
 
     override fun onCleared() {
+        pendingTerminalLocationRefreshTimeout?.cancel()
+        pendingTerminalLocationRefreshTimeout = null
+        terminalLocationRefresh.clear()
         RecordingGuidanceVoice.shutdown()
         super.onCleared()
     }

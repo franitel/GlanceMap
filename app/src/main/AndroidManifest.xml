@@ -54,9 +54,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
-    <uses-permission
-        android:name="android.permission.BODY_SENSORS"
-        android:maxSdkVersion="35" />
+    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
+    <!-- Samsung Wear HR sensors are guarded by Health Connect permission; needed for BPM during recording. -->
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
 
     <uses-permission android:name="android.permission.INTERNET" />
