@@ -201,6 +201,7 @@ class OamBundleDownloader(
     connectionFactory: suspend (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) {
     private val connections = OamDownloadConnections(connectionFactory)
+
     // Fork: unified external storage (keep existing downloads discoverable).
     private val downloadDir: File by lazy { WatchStorageDirs.oamDownloadsDir(context) }
     private val activeConnectionRegistry = OamActiveConnectionRegistry()

@@ -50,7 +50,10 @@ internal object RecordingGuidanceVoice {
      * milestone until the async TTS init completes).
      */
     @Synchronized
-    fun speak(context: Context, text: String): Boolean {
+    fun speak(
+        context: Context,
+        text: String,
+    ): Boolean {
         ensureInitialised(context)
         val engine = tts ?: return false
         return try {

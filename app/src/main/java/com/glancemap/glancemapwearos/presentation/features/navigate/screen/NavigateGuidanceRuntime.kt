@@ -22,6 +22,7 @@ import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.Gpx
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.GuidanceMode
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.GuidanceOffRouteConfirmationState
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.TurnByTurnGuidanceState
+import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.buildGuidanceElevationProfile
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.computeTurnByTurnGuidanceState
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.haversineMeters
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.isGuidanceStartReached
@@ -164,6 +165,10 @@ internal fun rememberNavigateGuidanceRuntime(
         } else {
             null
         }
+    val elevationProfile =
+        remember(activeSession?.trackId, activeSession?.reversed, activeSession?.trackPoints) {
+            activeSession?.let(::buildGuidanceElevationProfile)
+        }
     val currentAltitudeMeters =
         rawCurrentLocation
             ?.takeIf { it.hasAltitude() && it.altitude.isFinite() }
@@ -209,6 +214,7 @@ internal fun rememberNavigateGuidanceRuntime(
             currentAltitudeMeters = currentAltitudeMeters,
             alertSessionKey = activeSession?.let { "${it.trackId}:${it.reversed}" },
             alertGpsDeliveryIntervalMs = guidanceGpsDeliveryIntervalMs,
+            elevationProfile = elevationProfile,
         )
     var guideBackToRouteActive by remember { mutableStateOf(false) }
     var brouterGuideBackRoute by remember { mutableStateOf<List<LatLong>>(emptyList()) }

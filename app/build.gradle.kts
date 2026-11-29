@@ -178,6 +178,9 @@ android {
     }
 
     lint {
+        // Pre-existing findings inherited from the upstream v1.3.0 merge are tracked in a baseline.
+        // New findings still fail the build.
+        baseline = file("lint-baseline.xml")
         // Resource constants can inline placeholder IDs and crash string lookups.
         fatal += "NonConstantResourceId"
         // Work around a lint internal crash in ActivityIconColorDetector on this project.

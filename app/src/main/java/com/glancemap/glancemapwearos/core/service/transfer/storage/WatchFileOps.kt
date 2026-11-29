@@ -1,5 +1,4 @@
 package com.glancemap.glancemapwearos.core.service.transfer.storage
-import android.content.Context
 import android.os.Process
 import android.util.Log
 import com.glancemap.glancemapwearos.GlanceMapWearApp

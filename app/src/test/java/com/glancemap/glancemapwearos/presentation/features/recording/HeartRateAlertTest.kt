@@ -8,8 +8,7 @@ import org.junit.Test
 class HeartRateAlertTest {
     private var nowNanos = 0L
 
-    private fun tracker(settings: HeartRateAlertSettings): HeartRateAlertTracker =
-        HeartRateAlertTracker(realtimeNanosProvider = { nowNanos }).apply { start(settings) }
+    private fun tracker(settings: HeartRateAlertSettings): HeartRateAlertTracker = HeartRateAlertTracker(realtimeNanosProvider = { nowNanos }).apply { start(settings) }
 
     private fun advanceSeconds(seconds: Int) {
         nowNanos += seconds * 1_000_000_000L

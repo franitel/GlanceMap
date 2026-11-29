@@ -32,6 +32,7 @@
     <ID>ComplexCondition:TurnByTurnGuidanceVoice.kt$!ttsReady || paused || !state.active || state.mode != GuidanceMode.FINISHED</ID>
     <ID>ComplexCondition:TurnByTurnGuidanceVoice.kt$!ttsReady || paused || !voiceEnabled || !offRouteAlertsEnabled</ID>
     <ID>ComplexCondition:WatchTransferForegroundService.kt$WatchTransferForegroundService.TransferRequest.Companion$transferId.isBlank() || fileName.isBlank() || sourceNodeId.isBlank() || !hasNotificationId || ip.isBlank() || port &lt;= 0 || httpPath.isBlank()</ID>
+    <ID>ComplexCondition:WristRaiseWakeEffect.kt$&lt;no name provided&gt;$event.sensor.type == SENSOR_TYPE_WRIST_TILT_GESTURE &amp;&amp; event.values.isNotEmpty() &amp;&amp; event.values[0] == 1.0f &amp;&amp; isRecordingActive</ID>
     <ID>CyclomaticComplexMethod:AtomicStreamWriter.kt$AtomicStreamWriter$private suspend fun writeWithPipeline( inputStream: InputStream, fos: FileOutputStream, digest: MessageDigest?, bufferSize: Int, initialBytesCopied: Long, expected: Long?, requireExactSize: Boolean, progressStepBytes: Long, onProgress: (Long) -&gt; Unit, lastProgress: Long, captureTiming: Boolean, ): PipelineWriteResult</ID>
     <ID>CyclomaticComplexMethod:AtomicStreamWriter.kt$AtomicStreamWriter$suspend fun writeAtomic( dir: File, fileName: String, inputStream: InputStream, onProgress: (Long) -&gt; Unit, options: Options = Options(), ): WriteResult</ID>
     <ID>CyclomaticComplexMethod:BRouterRoutePlanner.kt$BRouterRoutePlanner$override suspend fun createLoop(request: RoundTripPlannerRequest): RoutePlannerOutput</ID>
@@ -67,7 +68,9 @@
     <ID>CyclomaticComplexMethod:GpxViewModel.kt$GpxViewModel$private suspend fun loadAndProcessGpxFiles( files: List&lt;File&gt;, activePaths: Set&lt;String&gt;, )</ID>
     <ID>CyclomaticComplexMethod:HttpTransferConnectionLoop.kt$HttpTransferConnectionLoop$suspend fun receive( metadata: ReceiverMetadata, baseUrlStr: String, url: URL, initialNetwork: Network, resumeOffset: Long, skipInitialProbe: Boolean, onTransferState: (phase: String, detail: String) -&gt; Unit, onProgress: (Long) -&gt; Unit, ): ReceiveResult</ID>
     <ID>CyclomaticComplexMethod:LocationActivityClassifier.kt$LocationActivityClassifier$fun evaluate( nowElapsedMs: Long, speedMps: Float?, hasEnterWindowHistory: Boolean, enterDisplacementMeters: Float, hasExitWindowHistory: Boolean, exitDisplacementMeters: Float, ): LocationActivityState</ID>
+    <ID>CyclomaticComplexMethod:LocationQuality.kt$RecordedLocationQuality.Companion$fun evaluate( location: Location?, sourceMode: String?, nowElapsedMs: Long, ): RecordedLocationQuality</ID>
     <ID>CyclomaticComplexMethod:LocationRequestCoordinator.kt$LocationRequestCoordinator$fun requestLocationUpdateIfNeeded()</ID>
+    <ID>CyclomaticComplexMethod:LocationService.kt$LocationService$fun setRuntimeState( screenState: LocationScreenState, trackingEnabled: Boolean, backgroundGpsEnabled: Boolean = latestRuntimeBackgroundGps, runtimeReason: String = latestRuntimeReason, )</ID>
     <ID>CyclomaticComplexMethod:LocationUpdatePolicy.kt$LocationUpdatePolicy$fun resolveServiceConfig( isInHighAccuracyBurst: Boolean, interactive: Boolean, passiveTracking: Boolean, watchOnly: Boolean, hasFinePermission: Boolean, passiveLocationExperiment: Boolean, activeBackgroundTracking: Boolean, userIntervalMs: Long, ambientUserIntervalMs: Long, minUserIntervalMs: Long, maxUserIntervalMs: Long, minAmbientIntervalMs: Long, highAccuracyBurstIntervalMs: Long, foregroundMinDistanceM: Float, backgroundMinDistanceM: Float, ): LocationUpdateConfig?</ID>
     <ID>CyclomaticComplexMethod:LocationViewModel.kt$LocationViewModel$@Suppress("ReturnCount") internal fun requestImmediateLocation( source: String = "ui_unknown", ): ImmediateLocationRequestResult</ID>
     <ID>CyclomaticComplexMethod:LocationViewModel.kt$LocationViewModel$fun syncRuntimeState( screenState: LocationScreenState, trackingEnabled: Boolean, backgroundGpsEnabled: Boolean = desiredBackgroundGpsEnabled, runtimeReason: String = desiredRuntimeReason, )</ID>
@@ -131,6 +134,8 @@
     <ID>CyclomaticComplexMethod:TurnByTurnGuidanceOverlay.kt$private fun guidanceSecondaryText( state: TurnByTurnGuidanceState, isMetric: Boolean, guideBackToRouteActive: Boolean = false, ): String</ID>
     <ID>CyclomaticComplexMethod:TurnByTurnGuidanceVoice.kt$@Composable internal fun TurnByTurnGuidanceVoiceEffect( context: Context, state: TurnByTurnGuidanceState, currentSpeedMps: Float?, activityProfile: String = SettingsRepository.DEFAULT_ACTIVITY_PROFILE, voiceEnabled: Boolean, turnAlertsMode: String, offRouteAlertsEnabled: Boolean, offRouteRepeatSeconds: Int, paused: Boolean, isMetric: Boolean, )</ID>
     <ID>CyclomaticComplexMethod:WatchFileOps.kt$WatchFileOps$suspend fun saveFile( fileName: String, inputStream: InputStream, expectedSize: Long?, resumeOffset: Long = 0L, keepPartialOnFailure: Boolean = false, computeSha256: Boolean = true, onProgress: (Long) -&gt; Unit, ): String?</ID>
+    <ID>EmptyFunctionBlock:WristRaiseWakeEffect.kt$&lt;no name provided&gt;${}</ID>
+    <ID>FunctionNaming:BluetoothTransferScreen.kt$@Composable fun BluetoothTransferScreen(onOpenGeneralSettings: () -&gt; Unit)</ID>
     <ID>FunctionNaming:CompassRecalibrationDialog.kt$@Composable fun CompassRecalibrationDialog( compassViewModel: CompassViewModel, onApplyRecalibration: () -&gt; Unit, onComplete: (Boolean) -&gt; Unit, )</ID>
     <ID>FunctionNaming:CompassRecalibrationDialog.kt$@Composable private fun QualityMeter( hasQualitySample: Boolean, quality: CompassMarkerQuality, widthFraction: Float, barSpacing: Dp, barWidth: Dp, barHeight: Dp, barCornerRadius: Dp, )</ID>
     <ID>FunctionNaming:CompassRecalibrationDialog.kt$@Composable private fun SingleActionButton( label: String, onClick: () -&gt; Unit, widthFraction: Float, textFontSize: TextUnit, )</ID>
@@ -202,6 +207,7 @@
     <ID>FunctionNaming:PoiSettingsScreen.kt$@Composable private fun PoiPopupTimeoutSettings( autoTimeoutEnabled: Boolean, poiPopupTimeoutSeconds: Int, onAutoTimeoutToggle: (Boolean) -&gt; Unit, onTimeoutChange: (Int) -&gt; Unit, )</ID>
     <ID>FunctionNaming:PoiSettingsScreen.kt$@Composable private fun PoiPopupTimeoutSlider( timeoutSeconds: Int, minSeconds: Int, maxSeconds: Int, onValueChange: (Int) -&gt; Unit, )</ID>
     <ID>FunctionNaming:RecordingAdvancedSettingsScreen.kt$@Composable fun RecordingAdvancedSettingsScreen( viewModel: SettingsViewModel, onOpenRecordingSettings: () -&gt; Unit, )</ID>
+    <ID>FunctionNaming:RecordingAdvancedSettingsScreen.kt$@Composable private fun HeartRateAlertSlider( label: String, valueLabel: String, valueBpm: Int, options: List&lt;Int&gt;, onValueChanged: (Int) -&gt; Unit, )</ID>
     <ID>FunctionNaming:RecordingAdvancedSettingsScreen.kt$@Composable private fun ProgressVibrationDistanceSlider( distanceMeters: Int, onDistanceMetersChanged: (Int) -&gt; Unit, )</ID>
     <ID>FunctionNaming:RecordingAdvancedSettingsScreen.kt$@Composable private fun ProgressVibrationSlider( label: String, valueLabel: String, value: Float, valueRange: ClosedFloatingPointRange&lt;Float&gt;, steps: Int, onValueChange: (Float) -&gt; Unit, )</ID>
     <ID>FunctionNaming:RecordingAdvancedSettingsScreen.kt$@Composable private fun ProgressVibrationTimeSlider( timeMinutes: Int, onTimeMinutesChanged: (Int) -&gt; Unit, )</ID>
@@ -283,6 +289,7 @@
     <ID>FunctionNaming:UserProfileSettingsScreen.kt$@Composable private fun UserProfileInfoDialog( visible: Boolean, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:UserProfileSettingsScreen.kt$@Composable private fun WeightPickerButton( text: String, onClick: () -&gt; Unit, onLongClick: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:WearHelpDialog.kt$@Composable fun WearHelpDialog( visible: Boolean, title: String, lines: List&lt;String&gt;, onDismiss: () -&gt; Unit, dismissible: Boolean = true, backgroundColor: Color = Color.Black.copy(alpha = 0.82f), )</ID>
+    <ID>FunctionNaming:WristRaiseWakeEffect.kt$@Composable internal fun WristRaiseWakeEffect( isRecordingActive: Boolean, onWristRaise: () -&gt; Unit = {}, )</ID>
     <ID>ImplicitDefaultLocale:AtomicStreamWriter.kt$AtomicStreamWriter$String.format("%.2f", writeThroughputMBps)</ID>
     <ID>ImplicitDefaultLocale:DataLayerChannelOpenedHandler.kt$DataLayerChannelOpenedHandler$String.format("%.2f", speedMBps)</ID>
     <ID>ImplicitDefaultLocale:DataLayerSmallFileRequestHandler.kt$DataLayerSmallFileRequestHandler$String.format("%.2f", speedMBps)</ID>
@@ -384,6 +391,7 @@
     <ID>LongMethod:AtomicStreamWriter.kt$AtomicStreamWriter$suspend fun writeAtomic( dir: File, fileName: String, inputStream: InputStream, onProgress: (Long) -&gt; Unit, options: Options = Options(), ): WriteResult</ID>
     <ID>LongMethod:BRouterRoutePlanner.kt$BRouterRoutePlanner$override suspend fun createLoop(request: RoundTripPlannerRequest): RoutePlannerOutput</ID>
     <ID>LongMethod:BRouterRoutePlanner.kt$BRouterRoutePlanner$private fun loopAttemptStages( targetDistanceMeters: Int, defaultPointCount: Int, allowOutAndBack: Boolean, variationIndex: Int, ): List&lt;List&lt;LoopAttemptSpec&gt;&gt;</ID>
+    <ID>LongMethod:BleTransferService.kt$BleTransferService$private fun handleExportStart(obj: JSONObject)</ID>
     <ID>LongMethod:BundledAssetThemeComposer.kt$BundledAssetThemeComposer$fun createDynamicThemeFileOrNull( themeId: String, styleId: String, enabledOverlayLayerIds: List&lt;String&gt;, hillShadingEnabled: Boolean, ): File?</ID>
     <ID>LongMethod:BundledAssetThemeComposer.kt$BundledAssetThemeComposer$private fun generateXml( metadata: ThemeAssetMetadata, selectedStyleId: String, enabledOverlayLayerIds: Set&lt;String&gt;, hillShadingEnabled: Boolean, ): String</ID>
     <ID>LongMethod:BundledAssetThemeComposer.kt$BundledAssetThemeComposer$private fun parseStyleMenuMetadata(originalXml: String): StyleMenuMetadata</ID>
@@ -433,6 +441,7 @@
     <ID>LongMethod:LocationRequestCoordinator.kt$LocationRequestCoordinator$fun requestLocationUpdateIfNeeded()</ID>
     <ID>LongMethod:LocationService.kt$LocationService$@SuppressLint("MissingPermission") override fun onBind(intent: Intent): IBinder</ID>
     <ID>LongMethod:LocationService.kt$LocationService$@SuppressLint("MissingPermission") private fun observeGpsSettings()</ID>
+    <ID>LongMethod:LocationService.kt$LocationService$fun setRuntimeState( screenState: LocationScreenState, trackingEnabled: Boolean, backgroundGpsEnabled: Boolean = latestRuntimeBackgroundGps, runtimeReason: String = latestRuntimeReason, )</ID>
     <ID>LongMethod:LocationService.kt$LocationService$override fun onCreate()</ID>
     <ID>LongMethod:LocationService.kt$LocationService$private fun refreshKeepAliveNotificationState()</ID>
     <ID>LongMethod:LocationService.kt$LocationService$private suspend fun inspectLocationEnvironment( requestSpec: RequestSpec, state: RequestUpdateState, nowElapsedMs: Long, ): LocationEnvironmentAction</ID>
@@ -681,6 +690,7 @@
     <ID>LoopWithTooManyJumpStatements:WatchFileOps.kt$WatchFileOps$while</ID>
     <ID>MatchingDeclarationName:CompassDeclination.kt$CompassDeclinationController</ID>
     <ID>MatchingDeclarationName:GpxInspectionMath.kt$ClosestTrackPick</ID>
+    <ID>MatchingDeclarationName:LocationQuality.kt$RecordedLocationQuality</ID>
     <ID>MatchingDeclarationName:MapOverlays.Support.kt$PoiMarkerEntry</ID>
     <ID>MatchingDeclarationName:NavigateScaleIndicator.kt$ScaleIndicatorUi</ID>
     <ID>MatchingDeclarationName:NavigateScreen.Actions.kt$NavigateScreenActions</ID>
@@ -693,6 +703,10 @@
     <ID>MatchingDeclarationName:ThemeSettingsScreen.kt$ThemeOverlayGrouping</ID>
     <ID>MatchingDeclarationName:TurnByTurnDashboard.kt$TurnByTurnMetricDefinition</ID>
     <ID>MaxLineLength:BRouterRoutePlanner.kt$private fun routingTileOrigin(coordinate: Double): Int</ID>
+    <ID>MaxLineLength:BleTransferService.kt$BleTransferService$"handshake" -&gt; sendJson(JSONObject().put("cmd", "handshake_ack").put("proto", 1).put("watch", "GlanceMap"))</ID>
+    <ID>MaxLineLength:BleTransferService.kt$BleTransferService$BluetoothGattDescriptor(CCCD_UUID, BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE)</ID>
+    <ID>MaxLineLength:BleTransferService.kt$BleTransferService$Log.d(TAG, "handleComplete: expected=$expected receivedSeqs.size=${receivedSeqs.size} partFile.exists=${partFile?.exists()}")</ID>
+    <ID>MaxLineLength:BluetoothTransferScreen.kt$val missing = permissions.filter { context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }</ID>
     <ID>MaxLineLength:CombinedGuidanceRecordingOverlay.kt$"event=combined_expand_token handled=false suppressed=$suppressed active=${recordingState.active} saving=${recordingState.saving}"</ID>
     <ID>MaxLineLength:CombinedGuidanceRecordingOverlay.kt$"event=combined_expand_token handled=true suppressed=$suppressed active=${recordingState.active} saving=${recordingState.saving}"</ID>
     <ID>MaxLineLength:CombinedGuidanceRecordingOverlay.kt$"event=dashboard_metric_selected slot=$metricPickerSlot metric=$metricId source=combined_fullscreen"</ID>
@@ -790,6 +804,7 @@
     <ID>MaxLineLength:GpxViewModel.kt$GpxViewModel$barometricPressureHpa = barometricPressureHpa ?: fallbackPoints.lastMappedNotNull { it.barometricPressureHpa }</ID>
     <ID>MaxLineLength:GuidanceManeuverIcon.kt$contentDescription = if (state.mode == GuidanceMode.TO_START) "Direction to route start" else "Direction to route"</ID>
     <ID>MaxLineLength:GuidanceManeuverIcon.kt$private fun RouteInstructionCommand?.isSharpTurn(): Boolean</ID>
+    <ID>MaxLineLength:HeartRateAlertTest.kt$HeartRateAlertTest$private fun tracker(settings: HeartRateAlertSettings): HeartRateAlertTracker</ID>
     <ID>MaxLineLength:HttpTransferConnectionLoop.kt$HttpTransferConnectionLoop$"Connect window exhausted id=${metadata.transferId} file=${metadata.fileName} partialBytes=$desiredOffset budgetMs=$currentRetryBudgetMs"</ID>
     <ID>MaxLineLength:HttpTransferConnectionLoop.kt$HttpTransferConnectionLoop$"Connection restored id=${metadata.transferId} file=${metadata.fileName} resumeOffset=$desiredOffset"</ID>
     <ID>MaxLineLength:HttpTransferConnectionLoop.kt$HttpTransferConnectionLoop$"Failed to connect to phone HTTP server within ${currentRetryBudgetMs}ms. Last error: ${lastError?.message}"</ID>
@@ -806,6 +821,7 @@
     <ID>MaxLineLength:LicensesScreen.kt$text = "Thanks to OpenAndroMaps, Elevate, OpenHiking, Tiramisu, Hike, Ride &amp; Sight, OpenStreetMap, Refuges.info, Overpass, Mapsforge and BRouter."</ID>
     <ID>MaxLineLength:LocationOutputFilter.kt$LocationOutputFilter$private fun latitudeToMeters(latitudeDeg: Double): Double</ID>
     <ID>MaxLineLength:LocationOutputFilter.kt$LocationOutputFilter$private fun metersToLatitude(yMeters: Double): Double</ID>
+    <ID>MaxLineLength:LocationQuality.kt$RecordedLocationQuality.Companion$val reportedSpeedAccuracy = location.speedAccuracyMetersPerSecond?.takeIf { it.isFinite() &amp;&amp; it &gt;= 0f } ?: 100f // Default to 100m/s if not available</ID>
     <ID>MaxLineLength:LocationRequestCoordinator.kt$LocationRequestCoordinator$private val maybeTriggerInteractiveSelfHealNow: (nowElapsedMs: Long, interactiveTracking: Boolean, expectedIntervalMs: Long) -&gt; Unit</ID>
     <ID>MaxLineLength:LocationService.kt$LocationService$turnByTurnScreenOffIntervalMs = SettingsRepository.DEFAULT_TURN_BY_TURN_GPS_INTERVAL_SECONDS * 1_000L</ID>
     <ID>MaxLineLength:LocationServiceTelemetry.kt$LocationServiceTelemetry$"summary windowMs=$windowMs callbacks=$locationCallbacks cbPerMin=${TelemetryFormatters.decimal(callbackRatePerMin, 1)} "</ID>
@@ -861,6 +877,7 @@
     <ID>MaxLineLength:RecordingSensorBridge.kt$externalBatteryLevelPercent = measurement.batteryLevelPercent ?: metrics.externalBatteryLevelPercent</ID>
     <ID>MaxLineLength:RecordingSensorBridge.kt$remember</ID>
     <ID>MaxLineLength:RecordingSettingsScreen.kt$"Progress vibration is off by default. Set it in Advanced to buzz at a distance or active-time interval."</ID>
+    <ID>MaxLineLength:RecordingSettingsScreen.kt$secondaryLabel = if (wristRaiseWakeEnabled) "Screen wakes when raising wrist while REC" else "Wrist raise does nothing"</ID>
     <ID>MaxLineLength:RecordingSourceSettingsScreen.kt$val sensorSourceOptions = RECORDING_SENSOR_SOURCE_OPTIONS.map { it to recordingSensorSourceLabel(it, isBikeProfile) }</ID>
     <ID>MaxLineLength:RecordingStopDialog.kt$private fun RecordingMetricValue.toRecordingRecapMetric(): RecordingRecapMetric</ID>
     <ID>MaxLineLength:ReliefDemRepository.kt$ReliefDemRepository.&lt;no name provided&gt;$override fun removeEldestEntry(eldest: MutableMap.MutableEntry&lt;String, DemTileData?&gt;?): Boolean</ID>
@@ -911,6 +928,9 @@
     <ID>MaxLineLength:TransferRunner.kt$TransferRunner$"Summary id=${metadata.transferId} file=${metadata.fileName} size=${metadata.totalSize} durationMs=$durationMs speedMBps=${String.format("%.2f", speedMBps)}"</ID>
     <ID>MaxLineLength:TransferRunner.kt$internal fun buildVerificationDetail(progressPercent: Int): String</ID>
     <ID>MaxLineLength:TurnByTurnDashboard.kt$internal fun turnByTurnMetricLabel(metricId: String): String</ID>
+    <ID>MaxLineLength:WatchStorageDirs.kt$WatchStorageDirs$fun mapsDir(context: Context): File</ID>
+    <ID>MaxLineLength:WatchStorageDirs.kt$WatchStorageDirs$fun oamDownloadsDir(context: Context): File</ID>
+    <ID>MaxLineLength:WatchStorageDirs.kt$WatchStorageDirs$fun userPoiDir(context: Context): File</ID>
     <ID>MaxLineLength:WatchTransferForegroundService.kt$WatchTransferForegroundService$dataLayerRepository.sendAck(request.metadata.sourceNodeId, request.metadata.transferId, "ERROR", msg)</ID>
     <ID>MaxLineLength:WatchTransferForegroundService.kt$WatchTransferForegroundService$dataLayerRepository.sendStatus(request.metadata.sourceNodeId, request.metadata.transferId, "ERROR", msg)</ID>
     <ID>MaxLineLength:WatchTransferForegroundService.kt$WatchTransferForegroundService$notificationHelper.showError(request.metadata.notificationId, request.metadata.fileName, "Already exists")</ID>
@@ -928,6 +948,11 @@
     <ID>ReturnCount:AppDerivedCacheCleaner.kt$AppDerivedCacheCleaner$private fun targetSizeBytes(target: File): Long</ID>
     <ID>ReturnCount:BRouterRoutePlanner.kt$BRouterRoutePlanner.LoopAttemptResult$override fun hasUsableTrack(): Boolean</ID>
     <ID>ReturnCount:BRouterRoutePlanner.kt$BRouterRoutePlanner.RoutedAttemptResult$override fun hasUsableTrack(): Boolean</ID>
+    <ID>ReturnCount:BleTransferService.kt$BleTransferService$private fun handleComplete()</ID>
+    <ID>ReturnCount:BleTransferService.kt$BleTransferService$private fun handleDataChunk(value: ByteArray)</ID>
+    <ID>ReturnCount:BleTransferService.kt$BleTransferService$private fun handleUploadStart(obj: JSONObject)</ID>
+    <ID>ReturnCount:BleTransferService.kt$BleTransferService$private fun startAdvertising()</ID>
+    <ID>ReturnCount:BleTransferService.kt$BleTransferService$private fun startGattServer()</ID>
     <ID>ReturnCount:BundledAssetThemeComposer.kt$BundledAssetThemeComposer$fun createDynamicThemeFileOrNull( themeId: String, styleId: String, enabledOverlayLayerIds: List&lt;String&gt;, hillShadingEnabled: Boolean, ): File?</ID>
     <ID>ReturnCount:BundledRenderThemeAssetLocator.kt$BundledRenderThemeAssetLocator$fun isThemeAvailable( assets: AssetManager, themeId: String, ): Boolean</ID>
     <ID>ReturnCount:BundledRenderThemeAssetLocator.kt$BundledRenderThemeAssetLocator$fun resolveThemeRootPath( assets: AssetManager, themeId: String = MapsforgeThemeCatalog.ELEVATE_THEME_ID, ): String?</ID>
@@ -966,6 +991,7 @@
     <ID>ReturnCount:DiagnosticsExporterTelemetry.kt$private fun isRequestStopLine(line: String): Boolean</ID>
     <ID>ReturnCount:DiagnosticsExporterTelemetry.kt$private fun parseRequestMode(line: String): LocationRequestMode?</ID>
     <ID>ReturnCount:DurationFormatter.kt$DurationFormatter$fun formatDurationShort(seconds: Double?): String</ID>
+    <ID>ReturnCount:DynamicGpsIntervalCalculator.kt$DynamicGpsIntervalCalculator$private fun derivedSpeedMps( location: Location, nowElapsedMs: Long, ): Float</ID>
     <ID>ReturnCount:ElevationLabelThemeCallback.kt$ElevationLabelThemeCallback$private fun convertIfElevationLabel( text: String, tags: List&lt;Tag&gt;, ): String</ID>
     <ID>ReturnCount:ElevationLabelThemeCallback.kt$internal fun convertMapEleValueToDisplayText( rawEleValue: String, isMetric: Boolean, ): String?</ID>
     <ID>ReturnCount:EnergyDiagnostics.kt$EnergyDiagnostics$private fun summarizeProcessCpu(lines: List&lt;String&gt;): ProcessCpuStats?</ID>
@@ -1012,6 +1038,8 @@
     <ID>ReturnCount:GpxViewModel.kt$GpxViewModel$private suspend fun recoverActivityDemProfileIfNeeded( sig: FileSig, profile: TrackProfile, parsed: ParsedGpxData?, ): TrackProfile</ID>
     <ID>ReturnCount:GpxViewModel.kt$private fun List&lt;TrackPoint&gt;.durationFromTimestampsSeconds(): Double?</ID>
     <ID>ReturnCount:GpxViewModel.kt$private fun List&lt;TrackPoint&gt;.lastSegmentSpeedMps(): Float?</ID>
+    <ID>ReturnCount:HeartRateAlert.kt$HeartRateAlertTracker$fun onHeartRate(bpm: Int?): HeartRateAlertKind?</ID>
+    <ID>ReturnCount:HeartRateAlert.kt$internal fun vibrateHeartRateAlert( context: Context?, kind: HeartRateAlertKind, ): Boolean</ID>
     <ID>ReturnCount:HttpTransferConnectionLoop.kt$HttpTransferConnectionLoop$private suspend fun prepareResumeOffset( metadata: ReceiverMetadata, resumeOffset: Long, onTransferState: (phase: String, detail: String) -&gt; Unit, ): ResumePreparation</ID>
     <ID>ReturnCount:HttpTransferConnectionLoop.kt$HttpTransferConnectionLoop$suspend fun receive( metadata: ReceiverMetadata, baseUrlStr: String, url: URL, initialNetwork: Network, resumeOffset: Long, skipInitialProbe: Boolean, onTransferState: (phase: String, detail: String) -&gt; Unit, onProgress: (Long) -&gt; Unit, ): ReceiveResult</ID>
     <ID>ReturnCount:HttpTransferStrategy.kt$HttpTransferStrategy$private fun obtainReusableSession( baseUrlStr: String, nowMs: Long, transferId: String, fileName: String, ): ReusableHttpSession?</ID>
@@ -1166,6 +1194,7 @@
     <ID>ThrowsCount:WatchFileOps.kt$WatchFileOps$suspend fun saveFile( fileName: String, inputStream: InputStream, expectedSize: Long?, resumeOffset: Long = 0L, keepPartialOnFailure: Boolean = false, computeSha256: Boolean = true, onProgress: (Long) -&gt; Unit, ): String?</ID>
     <ID>TooGenericExceptionCaught:AtomicStreamWriter.kt$AtomicStreamWriter$e: Exception</ID>
     <ID>TooGenericExceptionCaught:BRouterRoutePlanner.kt$BRouterRoutePlanner$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:BleTransferService.kt$BleTransferService$e: Exception</ID>
     <ID>TooGenericExceptionCaught:BundledAssetThemeComposer.kt$BundledAssetThemeComposer$t: Throwable</ID>
     <ID>TooGenericExceptionCaught:ChannelClientStrategy.kt$ChannelClientStrategy$e: Exception</ID>
     <ID>TooGenericExceptionCaught:DataLayerChannelOpenedHandler.kt$DataLayerChannelOpenedHandler$e: Exception</ID>
@@ -1180,6 +1209,7 @@
     <ID>TooGenericExceptionCaught:MapHotPathDiagnostics.kt$MapHotPathDiagnostics$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:MapRenderer.ThemeSupport.kt$e: Exception</ID>
     <ID>TooGenericExceptionCaught:MapRenderer.kt$MapRenderer$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:RecordingGuidanceVoice.kt$RecordingGuidanceVoice$e: Exception</ID>
     <ID>TooGenericExceptionCaught:ReliefOverlayDiskCache.kt$ReliefOverlayDiskCache$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:ReliefOverlayLayer.kt$ReliefOverlayLayer$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:ThemeRepositoryParsing.kt$e: Exception</ID>
@@ -1189,6 +1219,7 @@
     <ID>TooManyFunctions:AdaptivePositionFilter.kt$PositionKalmanFilter</ID>
     <ID>TooManyFunctions:BRouterRoutePlanner.kt$BRouterRoutePlanner : RoutePlanner</ID>
     <ID>TooManyFunctions:BRouterRoutePlanner.kt$com.glancemap.glancemapwearos.core.routing.BRouterRoutePlanner.kt</ID>
+    <ID>TooManyFunctions:BleTransferService.kt$BleTransferService : Service</ID>
     <ID>TooManyFunctions:BundledAssetThemeComposer.kt$BundledAssetThemeComposer</ID>
     <ID>TooManyFunctions:CombinedGuidanceRecordingOverlay.kt$com.glancemap.glancemapwearos.presentation.features.navigate.CombinedGuidanceRecordingOverlay.kt</ID>
     <ID>TooManyFunctions:CompassAlgorithms.kt$com.glancemap.glancemapwearos.domain.sensors.CompassAlgorithms.kt</ID>
@@ -1204,6 +1235,7 @@
     <ID>TooManyFunctions:Dem3CoverageUtils.kt$Dem3CoverageUtils</ID>
     <ID>TooManyFunctions:DiagnosticsExporterSnapshots.kt$com.glancemap.glancemapwearos.core.service.diagnostics.DiagnosticsExporterSnapshots.kt</ID>
     <ID>TooManyFunctions:DiagnosticsExporterTelemetry.kt$com.glancemap.glancemapwearos.core.service.diagnostics.DiagnosticsExporterTelemetry.kt</ID>
+    <ID>TooManyFunctions:DynamicGpsIntervalCalculator.kt$DynamicGpsIntervalCalculator</ID>
     <ID>TooManyFunctions:EnergyDiagnostics.kt$EnergyDiagnostics</ID>
     <ID>TooManyFunctions:ExternalRunPodClient.kt$com.glancemap.glancemapwearos.presentation.features.recording.external.ExternalRunPodClient.kt</ID>
     <ID>TooManyFunctions:FusedOrientationProviderAdapter.kt$FusedOrientationProviderAdapter : CompassOrientationProvider</ID>
@@ -1220,6 +1252,7 @@
     <ID>TooManyFunctions:LocationService.kt$LocationService : Service</ID>
     <ID>TooManyFunctions:LocationServiceTelemetry.kt$LocationServiceTelemetry</ID>
     <ID>TooManyFunctions:LocationViewModel.kt$LocationViewModel : AndroidViewModel</ID>
+    <ID>TooManyFunctions:MainActivity.kt$MainActivity : ComponentActivity</ID>
     <ID>TooManyFunctions:MapRenderer.kt$MapRenderer</ID>
     <ID>TooManyFunctions:MapViewModel.kt$MapViewModel : ViewModel</ID>
     <ID>TooManyFunctions:MarkerMotionTelemetry.kt$MarkerMotionTelemetry</ID>
@@ -1256,8 +1289,17 @@
     <ID>TooManyFunctions:TurnByTurnGuidanceOverlay.kt$com.glancemap.glancemapwearos.presentation.features.navigate.TurnByTurnGuidanceOverlay.kt</ID>
     <ID>TooManyFunctions:WatchFileOps.kt$WatchFileOps</ID>
     <ID>TooManyFunctions:WatchGpsLocationGateway.kt$WatchGpsLocationGateway : LocationGateway</ID>
+    <ID>TooManyFunctions:WatchStorageDirs.kt$WatchStorageDirs</ID>
     <ID>TooManyFunctions:WatchTransferForegroundService.kt$WatchTransferForegroundService : ServiceTransferRuntimeHost</ID>
     <ID>TopLevelPropertyNaming:GpxInspectionPopup.kt$private const val DragDismissPx = 55f</ID>
+    <ID>UnusedParameter:BluetoothTransferScreen.kt$onOpenGeneralSettings: () -&gt; Unit</ID>
+    <ID>UnusedParameter:NavigateScreen.kt$ambientTickMs: Long</ID>
+    <ID>UnusedPrivateProperty:BluetoothTransferScreen.kt$val scope = rememberCoroutineScope()</ID>
+    <ID>UnusedPrivateProperty:LocationQuality.kt$RecordedLocationQuality.Companion$// Maximum accuracy allowed for watch GPS degraded fixes private const val WATCH_GPS_DEGRADED_MAX_ACCURACY_M = 125f</ID>
+    <ID>UnusedPrivateProperty:LocationQuality.kt$RecordedLocationQuality.Companion$// Threshold for considering a fix stale (typically 5 seconds) private const val STALE_FIX_MAX_AGE_MS = 5_000L</ID>
+    <ID>UnusedPrivateProperty:LocationQuality.kt$RecordedLocationQuality.Companion$val fixAgeMs = ageMs.takeIf { it != Long.MAX_VALUE } ?: Long.MAX_VALUE</ID>
+    <ID>UnusedPrivateProperty:LocationQuality.kt$RecordedLocationQuality.Companion$val isHighQuality = when (determinedSourceMode) { LocationSourceMode.WATCH_GPS -&gt; accuracyM &lt;= watchGpsDegradedMaxAccuracy else -&gt; accuracyM &lt;= HIGH_QUALITY_ACCURACY_M }</ID>
+    <ID>UnusedPrivateProperty:TraceRecordingViewModel.kt$private const val RECORDING_JITTER_TELEMETRY_INTERVAL = 10</ID>
     <ID>UseCheckOrError:DataLayerChannelOpenedHandler.kt$DataLayerChannelOpenedHandler$throw IllegalStateException("CHECKSUM_MISMATCH")</ID>
     <ID>UseCheckOrError:DataLayerSmallFileRequestHandler.kt$DataLayerSmallFileRequestHandler$throw IllegalStateException("CHECKSUM_MISMATCH")</ID>
     <ID>UseCheckOrError:LocationRequestCoordinatorTest.kt$FailingOnceLocationGateway$throw IllegalStateException("transient request failure")</ID>

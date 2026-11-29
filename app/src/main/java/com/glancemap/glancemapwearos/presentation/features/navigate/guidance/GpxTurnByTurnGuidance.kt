@@ -2,7 +2,10 @@ package com.glancemap.glancemapwearos.presentation.features.navigate.guidance
 
 import androidx.annotation.StringRes
 import com.glancemap.glancemapwearos.R
+import com.glancemap.glancemapwearos.presentation.features.gpx.ElevationSample
+import com.glancemap.glancemapwearos.presentation.features.gpx.GpxElevationProfileUiState
 import com.glancemap.glancemapwearos.presentation.features.gpx.TrackPoint
+import com.glancemap.glancemapwearos.presentation.features.gpx.downsampleElevationSamples
 import com.glancemap.glancemapwearos.presentation.features.routetools.RouteToolArgumentException
 import org.mapsforge.core.model.LatLong
 import java.util.Locale
@@ -106,7 +109,59 @@ data class TurnByTurnGuidanceState(
     val alertSessionKey: String? = null,
     val alertGpsDeliveryIntervalMs: Long? = null,
     val projectionSegmentsScanned: Int? = null,
+    /** Optional elevation profile for the navigation elevation page; null when the GPX has no usable elevation. */
+    val elevationProfile: GpxElevationProfileUiState? = null,
 )
+
+/** Builds the read-only elevation profile shown on the navigation elevation page. */
+internal fun buildGuidanceElevationProfile(session: GpxGuidanceSession): GpxElevationProfileUiState? {
+    val points = session.trackPoints
+    val distances = session.cumulativeDistancesMeters
+    val ascents = session.cumulativeAscentMeters
+    val descents = session.cumulativeDescentMeters
+    val hasUsableElevation =
+        points.isNotEmpty() &&
+            distances.size == points.size &&
+            points.count { it.elevation?.isFinite() == true } >= 2
+
+    val samples = mutableListOf<ElevationSample>()
+    if (hasUsableElevation) {
+        var gapBefore = false
+        points.forEachIndexed { index, point ->
+            gapBefore = gapBefore || point.startsNewSegment
+            val elevation = point.elevation?.takeIf { it.isFinite() }
+            if (elevation == null) {
+                gapBefore = true
+            } else {
+                samples +=
+                    ElevationSample(
+                        distance = distances[index],
+                        elevation = elevation,
+                        cumulativeAscent =
+                            ascents.getOrElse(index) { ascents.lastOrNull() ?: 0.0 },
+                        cumulativeDescent =
+                            descents.getOrElse(index) { descents.lastOrNull() ?: 0.0 },
+                        cumulativeDurationSec = null,
+                        gapBefore = gapBefore && samples.isNotEmpty(),
+                    )
+                gapBefore = false
+            }
+        }
+    }
+    if (samples.size < 2) return null
+    val reduced = downsampleElevationSamples(samples)
+    return GpxElevationProfileUiState(
+        trackPath = session.trackId,
+        trackTitle = session.trackTitle,
+        totalDistance = session.totalDistanceMeters,
+        totalAscent = reduced.lastOrNull()?.cumulativeAscent ?: 0.0,
+        totalDescent = reduced.lastOrNull()?.cumulativeDescent ?: 0.0,
+        totalDurationSec = null,
+        samples = reduced,
+        minElevation = reduced.minOf { it.elevation },
+        maxElevation = reduced.maxOf { it.elevation },
+    )
+}
 
 data class GuidanceProjection(
     val segmentIndex: Int,

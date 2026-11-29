@@ -5,7 +5,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DynamicGpsIntervalCalculatorTest {
-
     private fun newCalculator(): DynamicGpsIntervalCalculator = DynamicGpsIntervalCalculator()
 
     /** Feed N successive fixes at a constant derived speed, spaced 3s apart. */

@@ -9,7 +9,6 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -65,7 +64,10 @@ internal fun WristRaiseWakeEffect(
                                 }
                             }
 
-                            override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {}
+                            override fun onAccuracyChanged(
+                                sensor: Sensor,
+                                accuracy: Int,
+                            ) {}
                         }
                     sensorManager.registerListener(
                         wristListener!!,

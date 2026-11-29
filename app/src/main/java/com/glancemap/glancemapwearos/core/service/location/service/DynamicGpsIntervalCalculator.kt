@@ -23,12 +23,11 @@ import kotlin.math.sqrt
  *   - Never below 1s, never above 10s.
  */
 class DynamicGpsIntervalCalculator {
-
     companion object {
         /** Speed thresholds (m/s) for moving UP a zone (use upper deadzone edge going up). */
-        const val SPEED_ENTER_WALKING_MPS = 0.8f   // standing -> walking
-        const val SPEED_ENTER_FAST_MPS = 1.8f      // walking -> fast
-        const val SPEED_ENTER_SPRINT_MPS = 3.5f    // fast -> sprint
+        const val SPEED_ENTER_WALKING_MPS = 0.8f // standing -> walking
+        const val SPEED_ENTER_FAST_MPS = 1.8f // walking -> fast
+        const val SPEED_ENTER_SPRINT_MPS = 3.5f // fast -> sprint
 
         /** GPS intervals in milliseconds */
         const val INTERVAL_STANDING_MS = 5_000L
@@ -80,7 +79,10 @@ class DynamicGpsIntervalCalculator {
     /**
      * Feed a new GPS location and update the internal state. Returns the recommended interval.
      */
-    fun onNewLocation(location: Location, elapsedMs: Long): Long {
+    fun onNewLocation(
+        location: Location,
+        elapsedMs: Long,
+    ): Long {
         val gpsSpeed = location.speed.takeIf { it.isFinite() && it > 0f } ?: 0f
         val derivedSpeed = derivedSpeedMps(location, elapsedMs)
         return updateState(gpsSpeed = gpsSpeed, derivedSpeedMps = derivedSpeed, elapsedMs = elapsedMs)
@@ -130,25 +132,30 @@ class DynamicGpsIntervalCalculator {
         }
     }
 
-    private fun intendedZoneForSpeed(speed: Float): SpeedZone = when {
-        speed < SPEED_ENTER_WALKING_MPS -> SpeedZone.STANDING
-        speed < SPEED_ENTER_FAST_MPS -> SpeedZone.WALKING
-        speed < SPEED_ENTER_SPRINT_MPS -> SpeedZone.FAST
-        else -> SpeedZone.SPRINT
-    }
+    private fun intendedZoneForSpeed(speed: Float): SpeedZone =
+        when {
+            speed < SPEED_ENTER_WALKING_MPS -> SpeedZone.STANDING
+            speed < SPEED_ENTER_FAST_MPS -> SpeedZone.WALKING
+            speed < SPEED_ENTER_SPRINT_MPS -> SpeedZone.FAST
+            else -> SpeedZone.SPRINT
+        }
 
-    private fun intervalForZone(zone: SpeedZone): Long = when (zone) {
-        SpeedZone.STANDING -> INTERVAL_STANDING_MS
-        SpeedZone.WALKING -> INTERVAL_WALKING_MS
-        SpeedZone.FAST -> INTERVAL_RUNNING_MS
-        SpeedZone.SPRINT -> INTERVAL_SPRINT_MS
-    }
+    private fun intervalForZone(zone: SpeedZone): Long =
+        when (zone) {
+            SpeedZone.STANDING -> INTERVAL_STANDING_MS
+            SpeedZone.WALKING -> INTERVAL_WALKING_MS
+            SpeedZone.FAST -> INTERVAL_RUNNING_MS
+            SpeedZone.SPRINT -> INTERVAL_SPRINT_MS
+        }
 
     /**
      * Derives speed (m/s) from the haversine distance between the last fix and this one,
      * divided by the time between them. Returns 0 when not enough movement/time has elapsed.
      */
-    private fun derivedSpeedMps(location: Location, nowElapsedMs: Long): Float {
+    private fun derivedSpeedMps(
+        location: Location,
+        nowElapsedMs: Long,
+    ): Float {
         val prevLat = lastLat
         val prevLon = lastLon
         val prevTime = lastElapsedMs
@@ -194,12 +201,13 @@ class DynamicGpsIntervalCalculator {
     /**
      * Get a human-readable description of the current speed zone.
      */
-    fun getCurrentSpeedZone(): String = when (currentZone) {
-        SpeedZone.STANDING -> "standing"
-        SpeedZone.WALKING -> "walking"
-        SpeedZone.FAST -> "fast"
-        SpeedZone.SPRINT -> "sprinting"
-    }
+    fun getCurrentSpeedZone(): String =
+        when (currentZone) {
+            SpeedZone.STANDING -> "standing"
+            SpeedZone.WALKING -> "walking"
+            SpeedZone.FAST -> "fast"
+            SpeedZone.SPRINT -> "sprinting"
+        }
 
     /**
      * Reset state (e.g., when recording starts/stops).

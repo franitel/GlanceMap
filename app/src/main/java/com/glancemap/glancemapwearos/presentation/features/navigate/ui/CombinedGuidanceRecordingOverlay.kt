@@ -79,6 +79,7 @@ import com.glancemap.glancemapwearos.data.repository.TURN_BY_TURN_DASHBOARD_PAGE
 import com.glancemap.glancemapwearos.data.repository.normalizeTurnByTurnDashboardMetricSlots
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.GuidanceMode
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.TurnByTurnGuidanceState
+import com.glancemap.glancemapwearos.presentation.features.navigate.ui.guidanceElevationPage
 import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingUiState
 import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingViewModel
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingDashboardSnapshot
@@ -223,17 +224,20 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
     val recordingPageCount = (slots.size / RECORDING_DASHBOARD_PAGE_SLOT_COUNT).coerceAtLeast(1)
     val guidanceMetricPageCount =
         (guidanceSlots.size / TURN_BY_TURN_DASHBOARD_PAGE_SLOT_COUNT).coerceAtLeast(1)
-    val pageCount = recordingPageCount + guidanceMetricPageCount + 1
+    val elevationPageAvailable = guidanceState.elevationProfile != null
+    val recordingPageStartIndex =
+        guidanceMetricPageCount + 1 + if (elevationPageAvailable) 1 else 0
+    val pageCount = recordingPageCount + recordingPageStartIndex
     LaunchedEffect(pageCount) {
         if (pageIndex >= pageCount) pageIndex = pageCount - 1
     }
     val recordingPageIndex =
-        (pageIndex - guidanceMetricPageCount - 1).coerceIn(0, recordingPageCount - 1)
+        (pageIndex - recordingPageStartIndex).coerceIn(0, recordingPageCount - 1)
     val visibleSlots =
         slots
             .drop(recordingPageIndex * RECORDING_DASHBOARD_PAGE_SLOT_COUNT)
             .take(RECORDING_DASHBOARD_PAGE_SLOT_COUNT)
-    val recordingPageVisible = pageIndex > guidanceMetricPageCount
+    val recordingPageVisible = pageIndex >= recordingPageStartIndex
     val dashboardPresentationVisible =
         shouldUpdateRecordingDashboardPresentation(
             isScreenInteractive = isScreenInteractive,
@@ -331,6 +335,7 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
                     slots = visibleSlots,
                     guidanceMetricSlots = guidanceSlots,
                     guidanceMetricPageCount = guidanceMetricPageCount,
+                    elevationPageAvailable = elevationPageAvailable,
                     pageIndex = pageIndex,
                     pageCount = pageCount,
                     snapshot = snapshot,
@@ -340,7 +345,7 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
                     guideBackToRouteActive = guideBackToRouteActive,
                     showGuideBackPrompt = showGuideBackPrompt,
                     onSlotLongPress = { slotIndex ->
-                        if (pageIndex > guidanceMetricPageCount) {
+                        if (pageIndex >= recordingPageStartIndex) {
                             metricPickerSlot = recordingPageIndex * RECORDING_DASHBOARD_PAGE_SLOT_COUNT + slotIndex
                         }
                     },
@@ -587,6 +592,7 @@ private fun CombinedFullscreenDashboard(
     slots: List<String>,
     guidanceMetricSlots: List<String>,
     guidanceMetricPageCount: Int,
+    elevationPageAvailable: Boolean,
     pageIndex: Int,
     pageCount: Int,
     snapshot: RecordingDashboardSnapshot?,
@@ -651,6 +657,12 @@ private fun CombinedFullscreenDashboard(
                 screenSize = screenSize,
                 isMetric = isMetric,
                 onSlotLongPress = { slotIndex -> onGuidanceSlotLongPress(metricPageIndex, slotIndex) },
+            )
+        } else if (elevationPageAvailable && pageIndex == guidanceMetricPageCount + 1) {
+            guidanceElevationPage(
+                state = guidanceState,
+                screenSize = screenSize,
+                isMetric = isMetric,
             )
         } else {
             CombinedRecordingPage(

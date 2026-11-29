@@ -3,9 +3,9 @@
 package com.glancemap.glancemapwearos.core.maps
 
 import android.content.Context
-import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import androidx.annotation.StringRes
 import com.glancemap.glancemapwearos.R
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import java.io.File
 import java.util.Locale
 
