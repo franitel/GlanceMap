@@ -14,6 +14,7 @@ import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
 import com.glancemap.glancemapwearos.core.service.diagnostics.MapHotPathDiagnostics
 import com.glancemap.glancemapwearos.core.service.diagnostics.TerrainDiagnostics
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
+import com.glancemap.glancemapwearos.domain.model.maps.theme.RenderThemeSource
 import com.glancemap.glancemapwearos.domain.model.maps.theme.mapsforge.MapsforgeThemeCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,6 +102,7 @@ internal fun shouldShowVisibleHillshadeTerrainUnavailable(
 class MapRenderer(
     private val context: Context,
     private val mapView: MapView,
+    private val onMapFileOpenFailed: (String) -> Unit = {},
 ) {
     private data class TileCacheConfig(
         val firstLevelTiles: Int,
@@ -152,6 +154,7 @@ class MapRenderer(
         val hillShadingEnabled: Boolean,
         val reliefOverlayEnabled: Boolean,
         val demSource: DemSource,
+        val externalTheme: RenderThemeSource.External?,
     )
 
     private data class HillshadeTerrainUnavailableRequest(
@@ -194,6 +197,8 @@ class MapRenderer(
         val reliefOverlayCacheSizeBytes: Long,
         val bundledThemeCacheDirCount: Int,
         val bundledThemeCacheTotalSizeBytes: Long,
+        val demDisk: DemDiskDiagnostics,
+        val worldWindTileCacheSizeBytes: Long,
     )
 
     data class CacheBucketDiagnostics(
@@ -239,6 +244,7 @@ class MapRenderer(
     private var currentMapPath: String? = null
     private var currentMapSignature: String? = null
     private var currentThemeFile: File? = null
+    private var currentExternalTheme: RenderThemeSource.External? = null
     private var currentMapsforgeThemeName: String? = null
     private var currentBundledThemeId: String = MapsforgeThemeCatalog.ELEVATE_THEME_ID
     private var currentHillShadingEnabled: Boolean = true
@@ -440,6 +446,21 @@ class MapRenderer(
             ).also { configurationInterrupted = false }
         } ?: ThemeApplyResult()
 
+    internal suspend fun terrainSource(): TerrainSource? =
+        runRendererWork {
+            val path = currentMapPath ?: return@runRendererWork null
+            TerrainSource(
+                mapFile = File(path),
+                themeFile = currentThemeFile,
+                externalTheme = currentExternalTheme,
+                mapsforgeThemeName = currentMapsforgeThemeName,
+                bundledThemeId = currentBundledThemeId,
+                demSource = currentDemSource,
+                textScale = currentMapLabelTextScale,
+                hillShadingEnabled = currentHillShadingEnabled,
+            )
+        }
+
     suspend fun setElevationLabelUnitsMetric(isMetric: Boolean) {
         runRendererWork { setElevationLabelUnitsMetricLocked(isMetric) }
     }
@@ -455,6 +476,7 @@ class MapRenderer(
                 hillShadingEnabled = configuration.hillShadingEnabled,
                 reliefOverlayEnabled = configuration.reliefOverlayEnabled,
                 demSource = configuration.demSource,
+                externalTheme = configuration.externalTheme,
             ).also { configurationInterrupted = false }
         } ?: ThemeApplyResult()
 
@@ -488,7 +510,7 @@ class MapRenderer(
 
     // This established orchestration was baseline-exempt before becoming suspend. Keep the
     // configuration and resource handoff in one ordered flow rather than split state transitions.
-    @Suppress("LongMethod", "ReturnCount")
+    @Suppress("LongMethod", "ReturnCount", "LongParameterList")
     private suspend fun setThemeConfigLocked(
         themeFile: File?,
         mapsforgeThemeName: String?,
@@ -496,6 +518,7 @@ class MapRenderer(
         hillShadingEnabled: Boolean,
         reliefOverlayEnabled: Boolean,
         demSource: DemSource = DemSource.DEFAULT,
+        externalTheme: RenderThemeSource.External? = null,
     ): ThemeApplyResult {
         var timingStatus = "ok"
         var usedLightweightReload = false
@@ -520,6 +543,7 @@ class MapRenderer(
                 hillShadingEnabled = hillShadingEnabled,
                 reliefOverlayEnabled = reliefOverlayEnabled,
                 demSource = demSource,
+                externalTheme = externalTheme,
             )
         val newSignature =
             workOwner.read {
@@ -556,6 +580,7 @@ class MapRenderer(
                             themeFile = themeFile,
                             mapsforgeThemeName = normalizedMapsforge,
                             bundledThemeId = normalizedBundledThemeId,
+                            externalTheme = externalTheme,
                         )
                     }
                 } ?: run {
@@ -564,6 +589,7 @@ class MapRenderer(
                     return themeApplyResult
                 }
 
+            currentExternalTheme = externalTheme
             currentThemeFile = themeFile
             currentMapsforgeThemeName = normalizedMapsforge
             currentBundledThemeId = normalizedBundledThemeId
@@ -638,6 +664,7 @@ class MapRenderer(
             return applyUnchangedLayerOnlyThemeConfig(request, timingMarker)
         }
 
+        currentExternalTheme = request.externalTheme
         currentThemeFile = request.themeFile
         currentMapsforgeThemeName = request.mapsforgeThemeName
         currentBundledThemeId = request.bundledThemeId
@@ -877,6 +904,8 @@ class MapRenderer(
         var cacheRecreated = false
         var warmStartupCache = false
         var cleanLayerSwap = false
+        var mapFileOpenAttempted = false
+        var mapFileOpenSucceeded = false
         val newMapSignature = workOwner.read { computeMapRendererMapSignature(mapPath) }
         val newDemSignature = computeDemSignatureOrNull()
         val timingMarker = MapHotPathDiagnostics.beginAsync("mapRenderer.updateMapLayer")
@@ -934,6 +963,7 @@ class MapRenderer(
                 currentDemSignature = newDemSignature
                 rebuildTileCacheRequested = true
                 Log.w(TAG, "updateMapLayer: Map file does not exist: $mapPath")
+                onMapFileOpenFailed(mapPath)
                 updateReliefOverlayLayer()
                 purgeTileCache(reason = "missing_map_file")
                 forceRedraw()
@@ -953,6 +983,7 @@ class MapRenderer(
                             themeFile = currentThemeFile,
                             mapsforgeThemeName = currentMapsforgeThemeName,
                             bundledThemeId = currentBundledThemeId,
+                            externalTheme = currentExternalTheme,
                         )
                     }
                 }
@@ -975,9 +1006,11 @@ class MapRenderer(
                         stage = "mapRenderer.openMapFile",
                         detail = "file=${mapFile.name}",
                     ) {
+                        mapFileOpenAttempted = true
                         MapFile(mapFile)
                     }
                 }
+            mapFileOpenSucceeded = true
             currentStore = mapDataStore
             warmStartupCache =
                 shouldWarmMapStartupTileCache(
@@ -1018,6 +1051,7 @@ class MapRenderer(
         } catch (e: Exception) {
             timingStatus = "error_${e.javaClass.simpleName}"
             cancelFirstVisibleMapTiming(reason = timingStatus)
+            if (mapFileOpenAttempted && !mapFileOpenSucceeded) mapPath?.let(onMapFileOpenFailed)
             Log.e(TAG, "updateMapLayer: Error loading map file: $mapPath", e)
             clearCurrentLayer()
             currentMapPath = null
@@ -1900,9 +1934,7 @@ class MapRenderer(
             "detailedDemTiles=$detailedDemTileCount standardFallbackDemTiles=$standardFallbackDemTileCount " +
             "missingDemTiles=$missingDemTileCount"
 
-    private fun publishHillshadeTerrainUnavailable(
-        request: HillshadeTerrainUnavailableRequest,
-    ) {
+    private fun publishHillshadeTerrainUnavailable(request: HillshadeTerrainUnavailableRequest) {
         val correlationId = TerrainDiagnostics.nextCorrelationId()
         Log.w(
             TAG,
@@ -2079,6 +2111,7 @@ class MapRenderer(
                     demRootDirs = demRootDirs,
                     diskCacheRootDir = reliefOverlayCacheRootDir,
                     cacheNamespace = cacheNamespace,
+                    demDiskCache = DemDiskCache.shared(context),
                     onProcessingStateChanged = { publishReliefOverlayState() },
                 ).also { layer ->
                     // Keep above rendered map but below interactive overlays.
@@ -2108,7 +2141,12 @@ class MapRenderer(
 
     private fun getOrCreateLiveElevationSampler(): ReliefOverlayLayer? {
         if (liveElevationSampler == null) {
-            liveElevationSampler = ReliefOverlayLayer(demRootDir = demRootDir, demRootDirs = demRootDirs)
+            liveElevationSampler =
+                ReliefOverlayLayer(
+                    demRootDir = demRootDir,
+                    demRootDirs = demRootDirs,
+                    demDiskCache = DemDiskCache.shared(context),
+                )
         }
         return liveElevationSampler
     }

@@ -9,12 +9,15 @@
 
 package com.glancemap.glancemapwearos.presentation.features.download
 
+import android.content.res.Resources
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.maps.DemSource
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 
 data class DownloadUiState(
@@ -31,8 +35,10 @@ data class DownloadUiState(
     val suggestedAreaIds: List<String> = emptyList(),
     val selection: OamDownloadSelection = OamDownloadSelection(),
     val installedBundles: List<OamInstalledBundle> = emptyList(),
+    val deletingBundleId: String? = null,
     val bundleHealthByAreaId: Map<String, OamBundleLocalHealth> = emptyMap(),
     val isDownloading: Boolean = false,
+    val isExtracting: Boolean = false,
     val phase: String? = null,
     val detail: String? = null,
     val bytesDone: Long = 0L,
@@ -48,6 +54,12 @@ data class DownloadUiState(
     val networkWarningMessage: String? = null,
     val lastLibraryChangedAtMillis: Long = 0L,
 ) {
+    val visibleInstalledBundles: List<OamInstalledBundle>
+        get() = installedBundles.filterNot { it.areaId == deletingBundleId }
+
+    val isLibraryBusy: Boolean
+        get() = isDownloading || deletingBundleId != null
+
     val selectedAreas: List<OamDownloadArea>
         get() = areas.filter { it.id in selectedAreaIds }
 
@@ -59,10 +71,11 @@ data class DownloadUiState(
 
     val canStartOrResumeDownload: Boolean
         get() =
-            when (pausedOperation) {
-                DownloadOperation.REFRESH -> true
-                DownloadOperation.DOWNLOAD, null -> selection.canDownload && selectedAreas.isNotEmpty()
-            }
+            !isLibraryBusy &&
+                when (pausedOperation) {
+                    DownloadOperation.REFRESH -> true
+                    DownloadOperation.DOWNLOAD, null -> selection.canDownload && selectedAreas.isNotEmpty()
+                }
 }
 
 enum class DownloadOperation {
@@ -71,6 +84,7 @@ enum class DownloadOperation {
 }
 
 class DownloadViewModel(
+    private val resources: Resources,
     private val downloader: OamBundleDownloader,
     private val notificationController: OamDownloadNotificationController,
     private val networkMonitor: OamDownloadNetworkMonitor,
@@ -79,6 +93,16 @@ class DownloadViewModel(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(DownloadUiState())
     val uiState: StateFlow<DownloadUiState> = _uiState.asStateFlow()
+    private val refreshProgressPublisher =
+        OamRefreshProgressPublisher(_uiState) { progress ->
+            notificationController.showProgress(
+                title = progress.title,
+                detail = progress.detail,
+                bytesDone = progress.bytesDone,
+                totalBytes = progress.totalBytes,
+                isExtracting = progress.isExtracting,
+            )
+        }
 
     private var downloadJob: Job? = null
     private var stopRequest: DownloadStopRequest? = null
@@ -265,15 +289,18 @@ class DownloadViewModel(
 
     private fun downloadSelectedBundleInternal(allowNonWifi: Boolean) {
         val serviceIsDownloading = downloadServiceClient.state.value.status == OamOwnedDownloadStatus.RUNNING
-        if (downloadJob?.isActive == true || serviceIsDownloading) {
+        if (downloadJob?.isActive == true || serviceIsDownloading || _uiState.value.deletingBundleId != null) {
             return
         }
         val state = _uiState.value
         if (!state.selection.canDownload) {
             _uiState.update {
                 it.copy(
-                    statusMessage = "Nothing selected",
-                    errorMessage = "Enable Maps, POI, Routing, DEM, or Refuges.info in Bundle settings.",
+                    statusMessage = resources.getString(R.string.download_nothing_selected),
+                    errorMessage =
+                        resources.getString(
+                            R.string.download_enable_maps_poi_routing_dem_or_refuges_info_in_bundle_settings,
+                        ),
                     networkWarningMessage = null,
                 )
             }
@@ -283,8 +310,8 @@ class DownloadViewModel(
         if (areas.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    statusMessage = "No area selected",
-                    errorMessage = "Select at least one area before downloading.",
+                    statusMessage = resources.getString(R.string.download_no_area_selected),
+                    errorMessage = resources.getString(R.string.download_select_at_least_one_area_before_downloading),
                     networkWarningMessage = null,
                 )
             }
@@ -303,16 +330,18 @@ class DownloadViewModel(
         if (!allowNonWifi && !networkState.isValidatedWifi) {
             _uiState.update {
                 it.copy(
-                    statusMessage = "Wi-Fi recommended",
+                    statusMessage = resources.getString(R.string.download_wi_fi_recommended),
                     errorMessage = null,
                     networkWarningMessage =
-                        "${networkState.userLabel}. Connect the watch to Wi-Fi for large downloads, " +
-                            "or continue and the app will reconnect automatically if Wi-Fi appears.",
+                        resources.getString(
+                            R.string.download_connect_the_watch_to_wi_fi_for_large_downloads_or_continue_and_the_app,
+                            resources.getString(networkState.userLabelRes),
+                        ),
                 )
             }
             DebugTelemetry.log(
                 OAM_DOWNLOAD_TELEMETRY_TAG,
-                "event=wifi_preflight_blocked state=${networkState.userLabel.telemetryValue()} " +
+                "event=wifi_preflight_blocked state=${networkState.transportLabel.telemetryValue()} " +
                     networkState.telemetryFields,
             )
             return
@@ -327,14 +356,19 @@ class DownloadViewModel(
             "event=user_pause_request ${networkMonitor.currentState().telemetryFields}",
         )
         if (downloadServiceClient.state.value.status == OamOwnedDownloadStatus.RUNNING) {
-            _uiState.update { it.copy(phase = "PAUSING", statusMessage = "Pausing download") }
+            _uiState.update {
+                it.copy(
+                    phase = "PAUSING",
+                    statusMessage = resources.getString(R.string.download_pausing_download),
+                )
+            }
             downloadServiceClient.pause()
         } else {
             requestDownloadStop(
                 request = DownloadStopRequest.PAUSE,
                 abortReason = "user_pause",
                 phase = "PAUSING",
-                statusMessage = "Pausing download",
+                statusMessage = resources.getString(R.string.download_pausing_download),
             )
         }
     }
@@ -345,14 +379,16 @@ class DownloadViewModel(
             "event=user_cancel_request ${networkMonitor.currentState().telemetryFields}",
         )
         if (downloadServiceClient.state.value.status == OamOwnedDownloadStatus.RUNNING) {
-            _uiState.update { it.copy(phase = "CANCELING", statusMessage = "Canceling download") }
+            _uiState.update {
+                it.copy(phase = "CANCELING", statusMessage = resources.getString(R.string.download_canceling_download))
+            }
             downloadServiceClient.cancel()
         } else {
             requestDownloadStop(
                 request = DownloadStopRequest.CANCEL,
                 abortReason = "user_cancel",
                 phase = "CANCELING",
-                statusMessage = "Canceling download",
+                statusMessage = resources.getString(R.string.download_canceling_download),
             )
         }
     }
@@ -379,13 +415,13 @@ class DownloadViewModel(
     }
 
     fun checkBundleForRefresh(bundle: OamInstalledBundle) {
-        if (_uiState.value.isDownloading || _uiState.value.isCheckingUpdates) return
+        if (_uiState.value.isLibraryBusy || _uiState.value.isCheckingUpdates) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isCheckingUpdates = true,
                     refreshPrompt = null,
-                    statusMessage = "Checking updates",
+                    statusMessage = resources.getString(R.string.download_checking_updates),
                     errorMessage = null,
                     networkWarningMessage = null,
                 )
@@ -397,7 +433,10 @@ class DownloadViewModel(
                             bundle = bundle,
                             status = OamBundleUpdateStatus.UNKNOWN,
                             checkedFileCount = 0,
-                            unknownFileNames = listOf(error.message ?: "Update check failed"),
+                            unknownFileNames =
+                                listOf(
+                                    error.message ?: resources.getString(R.string.download_update_check_failed),
+                                ),
                         )
                     }
             _uiState.update {
@@ -405,24 +444,15 @@ class DownloadViewModel(
                     it.bundleHealthByAreaId +
                         (bundle.areaId to OamBundleLocalHealth(check.repairFileNames))
                 when (check.status) {
-                    OamBundleUpdateStatus.REPAIR_NEEDED ->
-                        it.copy(
-                            bundleHealthByAreaId = updatedHealth,
-                            isCheckingUpdates = false,
-                            statusMessage = "Repair needed",
-                            errorMessage = null,
-                            refreshPrompt = check,
-                            networkWarningMessage = null,
-                        )
                     OamBundleUpdateStatus.UP_TO_DATE ->
                         it.copy(
                             bundleHealthByAreaId = updatedHealth,
                             isCheckingUpdates = false,
                             statusMessage =
                                 if (check.hasSelectedAdditions(it.selection)) {
-                                    "Selected components available"
+                                    resources.getString(R.string.download_selected_components_available)
                                 } else {
-                                    "${bundle.areaLabel} is up to date"
+                                    resources.getString(R.string.download_is_up_to_date, bundle.areaLabel)
                                 },
                             errorMessage = null,
                             refreshPrompt = check,
@@ -436,9 +466,9 @@ class DownloadViewModel(
                             isCheckingUpdates = false,
                             statusMessage =
                                 if (check.status == OamBundleUpdateStatus.UPDATE_AVAILABLE) {
-                                    "Update available"
+                                    resources.getString(R.string.download_update_available)
                                 } else {
-                                    "Update check incomplete"
+                                    resources.getString(R.string.download_update_check_incomplete)
                                 },
                             errorMessage = null,
                             refreshPrompt = check,
@@ -466,7 +496,7 @@ class DownloadViewModel(
     }
 
     fun toggleRefreshBundleSelection(areaId: String) {
-        if (_uiState.value.isDownloading || _uiState.value.isCheckingUpdates) return
+        if (_uiState.value.isLibraryBusy || _uiState.value.isCheckingUpdates) return
         _uiState.update { state ->
             val nextSelection =
                 if (areaId in state.selectedRefreshBundleIds) {
@@ -486,7 +516,7 @@ class DownloadViewModel(
     }
 
     fun clearRefreshBundleSelection() {
-        if (_uiState.value.isDownloading || _uiState.value.isCheckingUpdates) return
+        if (_uiState.value.isLibraryBusy || _uiState.value.isCheckingUpdates) return
         _uiState.update {
             it.copy(
                 selectedRefreshBundleIds = emptySet(),
@@ -498,13 +528,13 @@ class DownloadViewModel(
 
     fun checkSelectedBundlesForRefresh() {
         val state = _uiState.value
-        if (state.isDownloading || state.isCheckingUpdates) return
+        if (state.isLibraryBusy || state.isCheckingUpdates) return
         val bundles = state.installedBundles.filter { it.areaId in state.selectedRefreshBundleIds }
         if (bundles.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    statusMessage = "No bundle selected",
-                    errorMessage = "Select at least one installed bundle.",
+                    statusMessage = resources.getString(R.string.download_no_bundle_selected),
+                    errorMessage = resources.getString(R.string.download_select_at_least_one_installed_bundle),
                     refreshSummaryPrompt = null,
                     networkWarningMessage = null,
                 )
@@ -517,7 +547,12 @@ class DownloadViewModel(
                     isCheckingUpdates = true,
                     refreshPrompt = null,
                     refreshSummaryPrompt = null,
-                    statusMessage = "Checking ${bundles.size} bundle(s)",
+                    statusMessage =
+                        resources.getQuantityString(
+                            R.plurals.download_checking_bundle_s,
+                            bundles.size,
+                            bundles.size,
+                        ),
                     errorMessage = null,
                     networkWarningMessage = null,
                 )
@@ -530,7 +565,10 @@ class DownloadViewModel(
                                 bundle = bundle,
                                 status = OamBundleUpdateStatus.UNKNOWN,
                                 checkedFileCount = 0,
-                                unknownFileNames = listOf(error.message ?: "Update check failed"),
+                                unknownFileNames =
+                                    listOf(
+                                        error.message ?: resources.getString(R.string.download_update_check_failed),
+                                    ),
                             )
                         }
                 }
@@ -547,14 +585,20 @@ class DownloadViewModel(
                     refreshSummaryPrompt = summary,
                     statusMessage =
                         when {
-                            summary.repairNeededCount > 0 ->
-                                "${summary.repairNeededCount} bundle(s) need repair"
                             summary.updateAvailableCount > 0 ->
-                                "${summary.bundlesToRefresh.size} bundle(s) need refresh"
+                                resources.getQuantityString(
+                                    R.plurals.download_bundle_s_need_refresh,
+                                    summary.bundlesToRefresh.size,
+                                    summary.bundlesToRefresh.size,
+                                )
                             summary.selectedAdditionCount > 0 ->
-                                "${summary.selectedAdditionCount} bundle(s) can add selected components"
-                            summary.unknownCount > 0 -> "Update check incomplete"
-                            else -> "Selected bundles are up to date"
+                                resources.getQuantityString(
+                                    R.plurals.download_bundle_s_can_add_selected_components,
+                                    summary.selectedAdditionCount,
+                                    summary.selectedAdditionCount,
+                                )
+                            summary.unknownCount > 0 -> resources.getString(R.string.download_update_check_incomplete)
+                            else -> resources.getString(R.string.download_selected_bundles_are_up_to_date)
                         },
                     errorMessage = null,
                     networkWarningMessage = null,
@@ -586,42 +630,19 @@ class DownloadViewModel(
     }
 
     fun deleteBundle(bundle: OamInstalledBundle) {
-        if (_uiState.value.isDownloading) return
-        viewModelScope.launch {
-            try {
-                downloader.deleteBundle(bundle)
-                val (installed, healthByAreaId) = loadInstalledBundlesAndHealth()
-                _uiState.update {
-                    it.copy(
-                        installedBundles = installed,
-                        bundleHealthByAreaId = healthByAreaId,
-                        statusMessage = "Bundle deleted",
-                        errorMessage = null,
-                        networkWarningMessage = null,
-                        lastLibraryChangedAtMillis = System.currentTimeMillis(),
-                    )
-                }
-            } catch (error: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        statusMessage = "Delete failed",
-                        errorMessage = error.message ?: "Delete failed",
-                        networkWarningMessage = null,
-                    )
-                }
-            }
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            _uiState.deleteInstalledBundle(
+                bundle = bundle,
+                delete = downloader::deleteBundle,
+                reload = ::loadInstalledBundlesAndHealth,
+                failureMessage = resources.getString(R.string.download_delete_failed),
+            )
         }
     }
 
     fun refreshInstalledBundles() {
         viewModelScope.launch {
-            val (installed, healthByAreaId) = loadInstalledBundlesAndHealth()
-            _uiState.update {
-                it.copy(
-                    installedBundles = installed,
-                    bundleHealthByAreaId = healthByAreaId,
-                )
-            }
+            _uiState.refreshInstalledBundleState(::loadInstalledBundlesAndHealth)
         }
     }
 
@@ -638,7 +659,7 @@ class DownloadViewModel(
         requests: List<BundleRefreshRequest>,
         allowNonWifi: Boolean,
     ) {
-        if (downloadJob?.isActive == true) return
+        if (downloadJob?.isActive == true || _uiState.value.isLibraryBusy) return
         val targets =
             requests.mapNotNull { request ->
                 _uiState.value.areas.firstOrNull { it.id == request.bundle.areaId }?.let { area ->
@@ -653,8 +674,8 @@ class DownloadViewModel(
         if (targets.size != requests.size || targets.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    statusMessage = "Refresh failed",
-                    errorMessage = "One or more bundle areas are unknown.",
+                    statusMessage = resources.getString(R.string.download_refresh_failed),
+                    errorMessage = resources.getString(R.string.download_one_or_more_bundle_areas_are_unknown),
                     networkWarningMessage = null,
                 )
             }
@@ -670,16 +691,18 @@ class DownloadViewModel(
             pendingNonWifiRefreshRequests = requests
             _uiState.update {
                 it.copy(
-                    statusMessage = "Wi-Fi recommended",
+                    statusMessage = resources.getString(R.string.download_wi_fi_recommended),
                     errorMessage = null,
                     networkWarningMessage =
-                        "${networkState.userLabel}. Connect the watch to Wi-Fi for large downloads, " +
-                            "or continue and the app will reconnect automatically if Wi-Fi appears.",
+                        resources.getString(
+                            R.string.download_connect_the_watch_to_wi_fi_for_large_downloads_or_continue_and_the_app,
+                            resources.getString(networkState.userLabelRes),
+                        ),
                 )
             }
             DebugTelemetry.log(
                 OAM_DOWNLOAD_TELEMETRY_TAG,
-                "event=wifi_preflight_blocked state=${networkState.userLabel.telemetryValue()} " +
+                "event=wifi_preflight_blocked state=${networkState.transportLabel.telemetryValue()} " +
                     networkState.telemetryFields,
             )
             return
@@ -689,14 +712,15 @@ class DownloadViewModel(
         _uiState.update {
             it.copy(
                 isDownloading = true,
+                isExtracting = false,
                 phase = "STARTING",
-                detail = "${targets.size} bundle(s)",
+                detail = resources.getQuantityString(R.plurals.download_bundle_s, targets.size, targets.size),
                 bytesDone = 0L,
                 totalBytes = null,
                 isPausedDownload = false,
                 pausedOperation = null,
                 selectedRefreshBundleIds = emptySet(),
-                statusMessage = "Refreshing bundles",
+                statusMessage = resources.getString(R.string.download_refreshing_bundles),
                 errorMessage = null,
                 networkWarningMessage = null,
             )
@@ -707,8 +731,8 @@ class DownloadViewModel(
                 val progressThrottler = OamProgressThrottler()
                 try {
                     notificationController.showProgress(
-                        title = "Refreshing bundles",
-                        detail = "${targets.size} bundle(s)",
+                        title = resources.getString(R.string.download_refreshing_bundles),
+                        detail = resources.getQuantityString(R.plurals.download_bundle_s, targets.size, targets.size),
                         bytesDone = 0L,
                         totalBytes = null,
                     )
@@ -721,29 +745,34 @@ class DownloadViewModel(
                             forceRefugesInfo = target.forces.forceRefugesInfo,
                             forceRoutingFileNames = target.forces.forceRoutingFileNames,
                             forceDemTileIds = target.forces.forceDemTileIds,
+                            onExtractionRunningChanged = { isExtracting ->
+                                refreshProgressPublisher.publishExtractionState(
+                                    isExtracting = isExtracting,
+                                    title = resources.getString(R.string.download_refreshing_offline_bundle),
+                                    fallbackDetail =
+                                        resources.getQuantityString(
+                                            R.plurals.download_bundle_s,
+                                            targets.size,
+                                            targets.size,
+                                        ),
+                                )
+                            },
                         ) { progress ->
                             if (!progress.shouldShowInBundleProgress()) return@downloadBundle
                             if (!progressThrottler.shouldEmit(progress)) return@downloadBundle
-                            val detail = "${index + 1}/${targets.size} ${target.area.region} - ${progress.detail}"
-                            notificationController.showProgress(
-                                title = "Refreshing offline bundle",
-                                detail = detail,
-                                bytesDone = progress.bytesDone,
-                                totalBytes = progress.totalBytes,
-                            )
-                            _uiState.update {
-                                it.copy(
-                                    phase = progress.phase,
-                                    detail = detail,
-                                    bytesDone = progress.bytesDone,
-                                    totalBytes = progress.totalBytes,
-                                    statusMessage =
-                                        progress.phase
-                                            .lowercase()
-                                            .replaceFirstChar { char -> char.uppercase() },
-                                    errorMessage = null,
+                            val detail =
+                                resources.getString(
+                                    R.string.download_area_progress_detail,
+                                    index + 1,
+                                    targets.size,
+                                    target.area.region,
+                                    progress.detail,
                                 )
-                            }
+                            refreshProgressPublisher.publishProgress(
+                                progress = progress,
+                                title = resources.getString(R.string.download_refreshing_offline_bundle),
+                                detail = detail,
+                            )
                         }
                     }
                     val (installed, healthByAreaId) = loadInstalledBundlesAndHealth()
@@ -754,13 +783,23 @@ class DownloadViewModel(
                             selectedAreaIds = emptySet(),
                             selectedRefreshBundleIds = emptySet(),
                             isDownloading = false,
+                            isExtracting = false,
                             phase = "READY",
-                            detail = "${targets.size} bundle(s)",
+                            detail =
+                                resources.getQuantityString(
+                                    R.plurals.download_bundle_s,
+                                    targets.size,
+                                    targets.size,
+                                ),
                             bytesDone = 0L,
                             totalBytes = null,
                             isPausedDownload = false,
                             pausedOperation = null,
-                            statusMessage = if (targets.size == 1) "Bundle refreshed" else "Bundles refreshed",
+                            statusMessage =
+                                resources.getQuantityString(
+                                    R.plurals.download_bundle_status_refreshed,
+                                    targets.size,
+                                ),
                             errorMessage = null,
                             networkWarningMessage = null,
                             lastLibraryChangedAtMillis = System.currentTimeMillis(),
@@ -768,9 +807,13 @@ class DownloadViewModel(
                     }
                     notificationController.showComplete(
                         if (targets.size == 1) {
-                            "${targets.first().area.region} refreshed"
+                            resources.getString(R.string.download_refreshed, targets.first().area.region)
                         } else {
-                            "${targets.size} bundles refreshed"
+                            resources.getQuantityString(
+                                R.plurals.download_bundles_refreshed_2,
+                                targets.size,
+                                targets.size,
+                            )
                         },
                     )
                 } catch (cancelled: CancellationException) {
@@ -784,29 +827,38 @@ class DownloadViewModel(
                     if (request == DownloadStopRequest.CANCEL) {
                         notificationController.clear()
                     } else {
-                        notificationController.showPaused("${targets.size} bundle(s)")
+                        notificationController.showPaused(
+                            resources.getQuantityString(R.plurals.download_bundle_s, targets.size, targets.size),
+                        )
                     }
                     _uiState.update {
                         if (request == DownloadStopRequest.CANCEL) {
                             it.copy(
                                 isDownloading = false,
+                                isExtracting = false,
                                 phase = "CANCELED",
-                                detail = "${targets.size} bundle(s)",
+                                detail =
+                                    resources.getQuantityString(
+                                        R.plurals.download_bundle_s,
+                                        targets.size,
+                                        targets.size,
+                                    ),
                                 bytesDone = 0L,
                                 totalBytes = null,
                                 isPausedDownload = false,
                                 pausedOperation = null,
-                                statusMessage = "Refresh canceled",
+                                statusMessage = resources.getString(R.string.download_refresh_canceled),
                                 errorMessage = null,
                                 networkWarningMessage = null,
                             )
                         } else {
                             it.copy(
                                 isDownloading = false,
+                                isExtracting = false,
                                 phase = "PAUSED",
                                 isPausedDownload = true,
                                 pausedOperation = DownloadOperation.REFRESH,
-                                statusMessage = "Refresh paused",
+                                statusMessage = resources.getString(R.string.download_refresh_paused),
                                 errorMessage = null,
                                 networkWarningMessage = null,
                             )
@@ -817,16 +869,20 @@ class DownloadViewModel(
                     _uiState.update {
                         it.copy(
                             isDownloading = false,
+                            isExtracting = false,
                             phase = "FAILED",
-                            statusMessage = "Refresh failed",
+                            statusMessage = resources.getString(R.string.download_refresh_failed),
                             isPausedDownload = false,
                             pausedOperation = null,
-                            errorMessage = error.message ?: "Refresh failed",
+                            errorMessage = error.message ?: resources.getString(R.string.download_refresh_failed),
                             networkWarningMessage = null,
                         )
                     }
-                    notificationController.showError(error.message ?: "Refresh failed")
+                    notificationController.showError(
+                        error.message ?: resources.getString(R.string.download_refresh_failed),
+                    )
                 } finally {
+                    _uiState.update { it.copy(isExtracting = false) }
                     DebugTelemetry.log(
                         OAM_DOWNLOAD_TELEMETRY_TAG,
                         "event=progress_throttle_summary owner=refresh " +
@@ -852,6 +908,7 @@ class DownloadViewModel(
                         selectedAreaIds = state.areaIds.toSet().ifEmpty { it.selectedAreaIds },
                         selection = state.selection ?: it.selection,
                         isDownloading = true,
+                        isExtracting = state.isExtracting,
                         refreshPrompt = null,
                         refreshSummaryPrompt = null,
                         phase = state.phase ?: "STARTING",
@@ -875,13 +932,14 @@ class DownloadViewModel(
                         selectedAreaIds = state.areaIds.toSet().ifEmpty { it.selectedAreaIds },
                         selection = state.selection ?: it.selection,
                         isDownloading = false,
+                        isExtracting = false,
                         phase = "PAUSED",
                         detail = state.detail,
                         bytesDone = state.bytesDone,
                         totalBytes = state.totalBytes,
                         isPausedDownload = true,
                         pausedOperation = DownloadOperation.DOWNLOAD,
-                        statusMessage = "Download paused",
+                        statusMessage = resources.getString(R.string.download_download_paused),
                         errorMessage = null,
                         networkWarningMessage = null,
                     )
@@ -896,13 +954,18 @@ class DownloadViewModel(
                         bundleHealthByAreaId = healthByAreaId,
                         selectedAreaIds = emptySet(),
                         isDownloading = false,
+                        isExtracting = false,
                         phase = "READY",
                         detail = state.detail,
                         bytesDone = 0L,
                         totalBytes = null,
                         isPausedDownload = false,
                         pausedOperation = null,
-                        statusMessage = if (state.areaCount == 1) "Bundle installed" else "Bundles installed",
+                        statusMessage =
+                            resources.getQuantityString(
+                                R.plurals.download_bundle_status_installed,
+                                state.areaCount,
+                            ),
                         errorMessage = null,
                         networkWarningMessage = null,
                         lastLibraryChangedAtMillis = System.currentTimeMillis(),
@@ -913,13 +976,14 @@ class DownloadViewModel(
                 _uiState.update {
                     it.copy(
                         isDownloading = false,
+                        isExtracting = false,
                         phase = "CANCELED",
                         detail = state.detail,
                         bytesDone = 0L,
                         totalBytes = null,
                         isPausedDownload = false,
                         pausedOperation = null,
-                        statusMessage = "Download canceled",
+                        statusMessage = resources.getString(R.string.download_download_canceled),
                         errorMessage = null,
                         networkWarningMessage = null,
                     )
@@ -929,12 +993,13 @@ class DownloadViewModel(
                 _uiState.update {
                     it.copy(
                         isDownloading = false,
+                        isExtracting = false,
                         phase = "FAILED",
                         detail = state.detail,
                         isPausedDownload = false,
                         pausedOperation = null,
-                        statusMessage = "Download failed",
-                        errorMessage = state.errorMessage ?: "Download failed",
+                        statusMessage = resources.getString(R.string.download_download_failed),
+                        errorMessage = state.errorMessage ?: resources.getString(R.string.download_download_failed),
                         networkWarningMessage = null,
                     )
                 }
@@ -949,6 +1014,7 @@ class DownloadViewModel(
                     OAM_DOWNLOAD_TELEMETRY_TAG,
                     "event=wifi_recovered ${state.telemetryFields}",
                 )
+                downloader.requestNetworkHandoff()
             }
         return networkMonitor.watchNetworkState(observer::onChanged)
     }
@@ -961,6 +1027,66 @@ class DownloadViewModel(
 private fun String.telemetryValue(): String = replace(' ', '_')
 
 internal fun OamDownloadProgress.shouldShowInBundleProgress(): Boolean = !phase.equals("SKIPPED", ignoreCase = true)
+
+internal fun shouldKeepOamInstallationScreenOn(
+    isExtracting: Boolean,
+    isInstallationScreenActive: Boolean = true,
+): Boolean = isExtracting && isInstallationScreenActive
+
+/** Keeps refresh UI state and its foreground-notification snapshot in the same ordering. */
+internal class OamRefreshProgressPublisher(
+    private val uiState: MutableStateFlow<DownloadUiState>,
+    private val notify: (OamForegroundProgress) -> Unit,
+) {
+    @Synchronized
+    fun publishExtractionState(
+        isExtracting: Boolean,
+        title: String,
+        fallbackDetail: String,
+    ) {
+        val state = uiState.updateAndGet { it.copy(isExtracting = isExtracting) }
+        notify(
+            OamForegroundProgress(
+                title = title,
+                detail = state.detail ?: fallbackDetail,
+                bytesDone = state.bytesDone,
+                totalBytes = state.totalBytes,
+                isExtracting = state.isExtracting,
+            ),
+        )
+    }
+
+    @Synchronized
+    fun publishProgress(
+        progress: OamDownloadProgress,
+        title: String,
+        detail: String,
+    ) {
+        val state =
+            uiState.updateAndGet {
+                it.copy(
+                    phase = progress.phase,
+                    detail = detail,
+                    bytesDone = progress.bytesDone,
+                    totalBytes = progress.totalBytes,
+                    statusMessage =
+                        progress.phase
+                            .lowercase()
+                            .replaceFirstChar { char -> char.uppercase() },
+                    errorMessage = null,
+                )
+            }
+        notify(
+            OamForegroundProgress(
+                title = title,
+                detail = detail,
+                bytesDone = progress.bytesDone,
+                totalBytes = progress.totalBytes,
+                isExtracting = state.isExtracting,
+            ),
+        )
+    }
+}
 
 private enum class DownloadStopRequest {
     PAUSE,

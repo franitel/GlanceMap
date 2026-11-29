@@ -1,5 +1,6 @@
 package com.glancemap.glancemapwearos.presentation.features.recording
 
+import com.glancemap.glancemapwearos.BuildConfig
 import java.io.StringWriter
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -9,23 +10,40 @@ internal fun encodeRecordedTraceAsGpx(
     title: String,
     points: List<RecordedTracePoint>,
     summary: RecordedTraceSummary? = null,
+    recordingMetadata: RecordingCaptureMetadata? = null,
+    exporterVersion: String = BuildConfig.VERSION_NAME,
 ): ByteArray {
     val writer = StringWriter()
+    val creator = escapeXmlText(listOf("GlanceMap", exporterVersion).filter { it.isNotBlank() }.joinToString(" "))
     writer.append("""<?xml version="1.0" encoding="UTF-8"?>""")
     writer.append(
-        """<gpx version="1.1" creator="GlanceMap" xmlns="http://www.topografix.com/GPX/1/1" """ +
-            """xmlns:gmap="$GLANCEMAP_GPX_EXTENSION_NAMESPACE">""",
+        """<gpx version="1.1" creator="$creator" xmlns="http://www.topografix.com/GPX/1/1" """ +
+            """xmlns:gmap="$GLANCEMAP_GPX_EXTENSION_NAMESPACE" """ +
+            """xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">""",
     )
+    val segments = recordedTraceSegments(points)
     writer.textTag("metadata") {
         textTag("name", title)
         textTag("extensions") {
             textTag("gmap:activityType", "recording")
+            recordingMetadata?.extensionValues()?.forEach { (name, value) -> textTag("gmap:$name", value) }
+            textTag("gmap:exportedPointCount", points.size.toString())
+            textTag("gmap:exportedSegmentCount", segments.size.toString())
+            textTag("gmap:recordingGeometry", "canonical_processed")
             summary?.let { writeRecordingSummaryExtensions(it) }
         }
     }
     writer.textTag("trk") {
         textTag("name", title)
-        recordedTraceSegments(points).forEach { segment ->
+        recordingMetadata?.let { metadata ->
+            listOfNotNull(metadata.deviceManufacturer, metadata.deviceModel)
+                .filter { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+                .joinToString(" ")
+                .takeIf { it.isNotBlank() }
+                ?.let { textTag("src", it) }
+        }
+        summary?.activityProfile?.takeIf { it.isNotBlank() }?.let { textTag("type", it) }
+        segments.forEach { segment ->
             textTag("trkseg") {
                 segment.forEach { point ->
                     writer.append("""<trkpt lat="${formatCoordinate(point.latLong.latitude)}" """)
@@ -64,7 +82,7 @@ internal fun startsRecordedTraceSegment(
     point: RecordedTracePoint,
 ): Boolean = previous != null && point.startsNewSegment && !shouldVisuallyBridgeRecordedPause(previous, point)
 
-private fun shouldVisuallyBridgeRecordedPause(
+internal fun shouldVisuallyBridgeRecordedPause(
     previous: RecordedTracePoint,
     resumed: RecordedTracePoint,
 ): Boolean {
@@ -76,17 +94,46 @@ private fun shouldVisuallyBridgeRecordedPause(
     }
     val beforeAccuracy = previous.accuracyMeters?.takeIf { it.isFinite() && it >= 0f }?.toDouble()
     val afterAccuracy = resumed.accuracyMeters?.takeIf { it.isFinite() && it >= 0f }?.toDouble()
+    val combinedAccuracy = if (beforeAccuracy != null && afterAccuracy != null) beforeAccuracy + afterAccuracy else null
     val thresholdMeters =
-        if (beforeAccuracy != null && afterAccuracy != null) {
-            maxOf(RECORDING_PAUSE_BRIDGE_MIN_METERS, beforeAccuracy + afterAccuracy)
-                .coerceAtMost(RECORDING_PAUSE_BRIDGE_MAX_METERS)
+        combinedAccuracy
+            ?.let { maxOf(RECORDING_PAUSE_BRIDGE_MIN_METERS, it).coerceAtMost(RECORDING_PAUSE_BRIDGE_MAX_METERS) }
+            ?: RECORDING_PAUSE_BRIDGE_MIN_METERS
+    val restartThresholdMeters =
+        if (resumed.segmentStartReason == RecordingSegmentStartReason.AUTO_PAUSE) {
+            autoPauseRestartAllowanceMeters(resumed.speedMps, combinedAccuracy)
         } else {
-            RECORDING_PAUSE_BRIDGE_MIN_METERS
+            0.0
         }
-    return haversineMeters(previous.latLong, resumed.latLong) <= thresholdMeters
+    return haversineMeters(previous.latLong, resumed.latLong) <= maxOf(thresholdMeters, restartThresholdMeters)
+}
+
+/**
+ * An automatic pause is only noticed to have ended after the user has moved off again: sparse
+ * paused fixes and the resume confirmation take roughly half a minute. The restart fix's reported
+ * speed over that window bounds how far away it can plausibly be, so a bike leaving a red light
+ * (2026-11-17: 102 m at 5.3 m/s) stays one track while a walking restart keeps roughly today's
+ * 30–60 m limit. Manual pauses do not use this allowance.
+ */
+private fun autoPauseRestartAllowanceMeters(
+    restartSpeedMps: Float?,
+    combinedAccuracyMeters: Double?,
+): Double {
+    val speed =
+        restartSpeedMps
+            ?.takeIf { it.isFinite() && it > 0f }
+            ?.toDouble()
+            ?.coerceAtMost(RECORDING_AUTO_PAUSE_RESTART_MAX_SPEED_MPS)
+            ?: return 0.0
+    val accuracy =
+        (combinedAccuracyMeters ?: RECORDING_PAUSE_BRIDGE_MIN_METERS).coerceAtMost(RECORDING_PAUSE_BRIDGE_MAX_METERS)
+    return speed * RECORDING_AUTO_PAUSE_RESTART_WINDOW_SECONDS * RECORDING_AUTO_PAUSE_RESTART_SPEED_MARGIN + accuracy
 }
 
 private const val RECORDING_PAUSE_BRIDGE_MIN_METERS = 30.0
+private const val RECORDING_AUTO_PAUSE_RESTART_WINDOW_SECONDS = 30.0
+private const val RECORDING_AUTO_PAUSE_RESTART_SPEED_MARGIN = 1.35
+private const val RECORDING_AUTO_PAUSE_RESTART_MAX_SPEED_MPS = 12.0
 private const val RECORDING_PAUSE_BRIDGE_MAX_METERS = 60.0
 
 data class RecordedTraceSummary(
@@ -131,12 +178,34 @@ data class RecordedTraceSummary(
     val smartElevationPressurePointCount: Long? = null,
     val smartElevationDemAnchorPointCount: Long? = null,
     val smartElevationGpsFallbackPointCount: Long? = null,
+    val recordingLocationCallbackCount: Int? = null,
+    val recordingQualityRejectedFixCount: Int? = null,
+    val recordingQualityHeldFixCount: Int? = null,
+    val recordingMotionSuppressedFixCount: Int? = null,
+    val recordingCountersScope: String? = null,
+    val heartRateCoveredSeconds: Double? = null,
+    val cadenceAverageMethod: String? = null,
 )
 
 private fun StringWriter.writeRecordingSummaryExtensions(summary: RecordedTraceSummary) {
     writeRecordingMotionSummary(summary)
     writeRecordingEnergySummary(summary)
     writeRecordingSensorSummary(summary)
+    summary.recordingLocationCallbackCount?.takeIf { it >= 0 }?.let {
+        textTag("gmap:recordingLocationCallbackCount", it.toString())
+    }
+    summary.recordingQualityRejectedFixCount?.takeIf { it >= 0 }?.let {
+        textTag("gmap:recordingQualityRejectedFixCount", it.toString())
+    }
+    summary.recordingQualityHeldFixCount?.takeIf { it >= 0 }?.let {
+        textTag("gmap:recordingQualityHeldFixCount", it.toString())
+    }
+    summary.recordingMotionSuppressedFixCount?.takeIf { it >= 0 }?.let {
+        textTag("gmap:recordingMotionSuppressedFixCount", it.toString())
+    }
+    summary.recordingCountersScope?.takeIf { it.isNotBlank() }?.let {
+        textTag("gmap:recordingCountersScope", it)
+    }
 }
 
 // Optional fields directly mirror the stable GPX summary schema; extracting them risks omissions.
@@ -224,6 +293,7 @@ private fun StringWriter.writeRecordingSensorSummary(summary: RecordedTraceSumma
     summary.averageHeartRateBpm?.takeIf { it > 0 }?.let {
         textTag("gmap:averageHeartRateBpm", it.toString())
     }
+    writeHeartRateCoverage(summary.heartRateCoveredSeconds)
     summary.maxHeartRateBpm?.takeIf { it > 0 }?.let {
         textTag("gmap:maxHeartRateBpm", it.toString())
     }
@@ -233,9 +303,10 @@ private fun StringWriter.writeRecordingSensorSummary(summary: RecordedTraceSumma
     summary.cadenceSpm?.takeIf { it > 0 }?.let {
         textTag("gmap:cadenceSpm", it.toString())
     }
-    summary.averageCadenceSpm?.takeIf { it > 0 }?.let {
+    summary.averageCadenceSpm?.takeIf { it >= 0 }?.let {
         textTag("gmap:averageCadenceSpm", it.toString())
     }
+    summary.cadenceAverageMethod?.let { textTag("gmap:cadenceAverageMethod", it) }
     summary.maxCadenceSpm?.takeIf { it > 0 }?.let {
         textTag("gmap:maxCadenceSpm", it.toString())
     }
@@ -250,6 +321,13 @@ private fun StringWriter.writeRecordingSensorSummary(summary: RecordedTraceSumma
     }
     summary.barometricPressureHpa?.takeIf { it.isFinite() && it > 0.0 }?.let {
         textTag("gmap:pressureHpa", formatDouble(it))
+    }
+}
+
+private fun StringWriter.writeHeartRateCoverage(coveredSeconds: Double?) {
+    coveredSeconds?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+        textTag("gmap:heartRateCoveredSeconds", formatDouble(it))
+        textTag("gmap:heartRateAverageMethod", "active_time_weighted_v1")
     }
 }
 
@@ -285,6 +363,8 @@ private fun StringWriter.writePointExtensions(point: RecordedTracePoint) {
             powerWatts,
             pressureHpa,
             segmentStartReason,
+            point.locationQuality,
+            point.rawLatLong,
         )
     if (extensionValues.all { it == null }) {
         return
@@ -324,6 +404,35 @@ private fun StringWriter.writePointExtensions(point: RecordedTracePoint) {
         segmentStartReason?.let {
             textTag("gmap:segmentStartReason", it)
         }
+        point.gapDistanceMeters?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+            textTag("gmap:gapDistanceMeters", formatDouble(it))
+        }
+        point.rawLatLong?.let { raw ->
+            textTag("gmap:rawLatitude", formatCoordinate(raw.latitude))
+            textTag("gmap:rawLongitude", formatCoordinate(raw.longitude))
+        }
+        point.locationQuality?.let { writeLocationQualityExtensions(it) }
+        heartRateBpm?.takeIf { it in 1..255 }?.let {
+            textTag("gpxtpx:TrackPointExtension") {
+                textTag("gpxtpx:hr", it.toString())
+            }
+        }
+    }
+}
+
+private fun StringWriter.writeLocationQualityExtensions(quality: RecordedLocationQuality) {
+    quality.provider?.takeIf { it.isNotBlank() }?.let { textTag("gmap:locationProvider", it) }
+    quality.sourceMode?.takeIf { it.isNotBlank() }?.let { textTag("gmap:locationSourceMode", it) }
+    quality.verticalAccuracyMeters?.takeIf { it.isFinite() && it >= 0f }?.let {
+        textTag("gmap:gpsVerticalAccuracyMeters", formatFloat(it))
+    }
+    quality.speedAccuracyMps?.takeIf { it.isFinite() && it >= 0f }?.let {
+        textTag("gmap:gpsSpeedAccuracyMps", formatFloat(it))
+    }
+    quality.ageMillis?.takeIf { it >= 0L }?.let { textTag("gmap:locationAgeMillis", it.toString()) }
+    quality.gnssSatellitesUsed?.takeIf { it > 0 }?.let { textTag("gmap:gnssSatellitesUsed", it.toString()) }
+    quality.gnssUsedCn0AvgDbHz?.takeIf { it.isFinite() && it > 0f }?.let {
+        textTag("gmap:gnssUsedCn0AvgDbHz", formatFloat(it))
     }
 }
 

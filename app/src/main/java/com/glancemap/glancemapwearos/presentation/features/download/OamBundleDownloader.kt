@@ -13,12 +13,14 @@ package com.glancemap.glancemapwearos.presentation.features.download
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Resources
 import android.database.sqlite.SQLiteDatabase
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.maps.Dem3CoverageUtils
 import com.glancemap.glancemapwearos.core.maps.DemSignatureStore
 import com.glancemap.glancemapwearos.core.maps.DemSource
@@ -28,6 +30,7 @@ import com.glancemap.glancemapwearos.core.routing.routingSegmentTargetFile
 import com.glancemap.glancemapwearos.core.routing.routingSegmentsDir
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
 import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
+import com.glancemap.glancemapwearos.core.service.transfer.storage.partialFileUseGuard
 import com.glancemap.glancemapwearos.data.repository.MapRepositoryImpl
 import com.glancemap.glancemapwearos.data.repository.PoiRepository
 import com.glancemap.glancemapwearos.data.repository.internal.AtomicStreamWriter
@@ -39,6 +42,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -50,6 +54,7 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.util.Locale
 import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
@@ -193,14 +198,20 @@ class OamBundleDownloader(
     private val mapRepository: MapRepositoryImpl,
     private val poiRepository: PoiRepository,
     private val bundleStore: OamBundleStore = OamBundleStore(context),
+    connectionFactory: suspend (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) {
-<<<<<<< HEAD
+    private val connections = OamDownloadConnections(connectionFactory)
+    // Fork: unified external storage (keep existing downloads discoverable).
     private val downloadDir: File by lazy { WatchStorageDirs.oamDownloadsDir(context) }
     private val activeConnectionRegistry = OamActiveConnectionRegistry()
+    private val extractionPowerSampler by lazy {
+        OamExtractionPowerSampler(
+            read = { captureOamExtractionPowerSnapshot(context) },
+            nowMs = SystemClock::elapsedRealtime,
+        )
+    }
     private val activeConnections: MutableSet<HttpURLConnection>
         get() = activeConnectionRegistry.connections
-        get() = activeConnectionRegistry.connections
->>>>>>> upstream/main
     private val refugesInfoImporter by lazy {
         RefugesInfoPoiImporter(
             context = context,
@@ -234,7 +245,7 @@ class OamBundleDownloader(
                 val file = poiFiles.firstOrNull { it.name.equals(fileName, ignoreCase = true) }
                 val healthy =
                     file.isHealthyLocalFile() &&
-                        (!thorough || runCatching { validatePoiFile(file!!) }.isSuccess)
+                        (!thorough || runCatching { validatePoiFile(file!!, resources = context.resources) }.isSuccess)
                 if (!healthy) {
                     repairFileNames += area?.let { oamRemoteFileName(it.poiZipUrl) } ?: File(fileName).name
                 }
@@ -243,14 +254,14 @@ class OamBundleDownloader(
                 val file = poiFiles.firstOrNull { it.name.equals(fileName, ignoreCase = true) }
                 val healthy =
                     file.isHealthyLocalFile() &&
-                        (!thorough || runCatching { validatePoiFile(file!!) }.isSuccess)
+                        (!thorough || runCatching { validatePoiFile(file!!, resources = context.resources) }.isSuccess)
                 if (!healthy) repairFileNames += File(fileName).name
             }
             bundle.routingFileNames.forEach { fileName ->
                 val file = routingSegmentTargetFile(context, fileName)
                 val healthy =
                     file.isHealthyLocalFile() &&
-                        (!thorough || runCatching { validateRoutingSegmentIndex(file) }.isSuccess)
+                        (!thorough || runCatching { validateRoutingSegmentIndex(file, resources = context.resources) }.isSuccess)
                 if (!healthy) repairFileNames += File(fileName).name
             }
             bundle.demTileIds.forEach { tileId ->
@@ -262,7 +273,7 @@ class OamBundleDownloader(
                             !thorough ||
                                 runCatching {
                                     if (file.name.endsWith(".gz", ignoreCase = true)) {
-                                        validateGzipDemStructure(file)
+                                        validateGzipDemStructure(file, resources = context.resources)
                                     } else {
                                         validateDemTileFile(file)
                                     }
@@ -299,31 +310,18 @@ class OamBundleDownloader(
             val unknownFileNames = mutableListOf<String>()
             var checkedFileCount = 0
 
-            requests.forEach { request ->
-                coroutineContext.ensureActive()
-                val previous = previousByUrl[request.url]
-                if (previous == null || !previous.isComparable()) {
-                    unknownFileNames += request.fileName
-                    return@forEach
-                }
-                val current =
-                    runCatching { fetchRemoteMetadata(request) }
-                        .getOrNull()
-                if (current == null || !current.isComparable()) {
-                    unknownFileNames += request.fileName
-                    return@forEach
-                }
-                checkedFileCount += 1
-                when (previous.compareWith(current)) {
+            checkRemoteMetadata(requests, previousByUrl, ::fetchRemoteMetadata).forEach { result ->
+                if (result.checked) checkedFileCount += 1
+                when (result.comparison) {
                     RemoteMetadataComparison.CHANGED -> {
-                        changedFileNames += request.fileName
+                        changedFileNames += result.fileName
                         DebugTelemetry.log(
                             OAM_DOWNLOAD_TELEMETRY_TAG,
-                            "event=remote_metadata_changed file=${request.fileName} " +
-                                "previous=${previous.telemetrySummary()} current=${current.telemetrySummary()}",
+                            "event=remote_metadata_changed file=${result.fileName} " +
+                                "previous=${result.previous?.telemetrySummary()} current=${result.current?.telemetrySummary()}",
                         )
                     }
-                    RemoteMetadataComparison.UNKNOWN -> unknownFileNames += request.fileName
+                    RemoteMetadataComparison.UNKNOWN -> unknownFileNames += result.fileName
                     RemoteMetadataComparison.SAME -> Unit
                 }
             }
@@ -331,13 +329,13 @@ class OamBundleDownloader(
             val distinctChangedFileNames = changedFileNames.distinct()
             val distinctUnknownFileNames = unknownFileNames.distinct()
             val status =
-                when {
-                    localHealth.needsRepair -> OamBundleUpdateStatus.REPAIR_NEEDED
-                    distinctChangedFileNames.isNotEmpty() -> OamBundleUpdateStatus.UPDATE_AVAILABLE
-                    requests.isEmpty() -> OamBundleUpdateStatus.UP_TO_DATE
-                    distinctUnknownFileNames.isNotEmpty() || checkedFileCount == 0 -> OamBundleUpdateStatus.UNKNOWN
-                    else -> OamBundleUpdateStatus.UP_TO_DATE
-                }
+                resolveOamBundleUpdateStatus(
+                    repairFileNames = localHealth.repairFileNames,
+                    changedFileNames = distinctChangedFileNames,
+                    requestCount = requests.size,
+                    unknownFileNames = distinctUnknownFileNames,
+                    checkedFileCount = checkedFileCount,
+                )
             DebugTelemetry.log(
                 OAM_DOWNLOAD_TELEMETRY_TAG,
                 "event=update_check_result area=${bundle.areaId} status=$status checked=$checkedFileCount " +
@@ -354,6 +352,15 @@ class OamBundleDownloader(
                 unknownFileNames = distinctUnknownFileNames,
             )
         }
+
+    fun requestNetworkHandoff(disconnect: (HttpURLConnection) -> Unit = { it.disconnect() }) {
+        val interrupted = activeConnectionRegistry.requestHandoff(disconnect)
+        DebugTelemetry.log(
+            OAM_DOWNLOAD_TELEMETRY_TAG,
+            "event=auto_reconnect_request reason=wifi_recovered activePayloads=$interrupted " +
+                "handoffGeneration=${activeConnectionRegistry.handoffGeneration}",
+        )
+    }
 
     fun abortActiveDownloads(reason: String = "manual") {
         val connectionCount = synchronized(activeConnections) { activeConnections.size }
@@ -415,10 +422,12 @@ class OamBundleDownloader(
         forceDemTiles: Boolean = false,
         forceDemTileIds: Set<String> = emptySet(),
         extractionKeepAliveState: () -> OamDownloadKeepAliveState = { OamDownloadKeepAliveState() },
+        onExtractionRunningChanged: (Boolean) -> Unit = {},
         onProgress: (OamDownloadProgress) -> Unit,
     ): OamInstalledBundle =
         coroutineScope {
-            require(selection.canDownload) { "Select at least one download item." }
+            partialFileUseGuard.protectUntilComplete(coroutineContext.job)
+            require(selection.canDownload) { context.resources.getString(R.string.download_select_at_least_one_download_item) }
 
             val bundleStartedAtMs = System.currentTimeMillis()
             DebugTelemetry.log(
@@ -470,7 +479,7 @@ class OamBundleDownloader(
                 if (existingMapFile != null) {
                     mapFileName = existingMapFile.name
                     reportExistingFile(
-                        label = "Map",
+                        label = context.resources.getString(R.string.download_map),
                         file = existingMapFile,
                         onProgress = progressArbiter::emitForeground,
                     )
@@ -483,14 +492,14 @@ class OamBundleDownloader(
                             entryExtension = ".map",
                             expectedSize = mapMetadata?.contentLengthBytes,
                         )?.also { archive ->
-                            reportReusableArchive("Map", archive, progressArbiter::emitForeground)
+                            reportReusableArchive(context.resources.getString(R.string.download_map), archive, progressArbiter::emitForeground)
                         } ?: progressArbiter.runNetwork { networkProgress ->
                             downloadFile(
                                 url = area.mapZipUrl,
                                 dir = downloadDir,
                                 fileName = archiveName,
-                                label = "Map",
-                                progressDetail = "Map zip",
+                                label = context.resources.getString(R.string.download_map),
+                                progressDetail = context.resources.getString(R.string.download_map_zip),
                                 bufferSize = OAM_ZIP_DOWNLOAD_BUFFER_SIZE,
                                 progressStepBytes = 2L * 1024 * 1024,
                                 fsync = false,
@@ -507,8 +516,9 @@ class OamBundleDownloader(
                                         extractFirstEntry(
                                             zipFile = archive,
                                             extension = ".map",
-                                            label = "Map",
+                                            label = context.resources.getString(R.string.download_map),
                                             extractionKeepAliveState = extractionKeepAliveState,
+                                            onExtractionRunningChanged = onExtractionRunningChanged,
                                             onProgress = extractionProgress,
                                         ) { fileName, input, expectedSize, progress ->
                                             mapRepository.saveMapFileAtomic(
@@ -564,7 +574,7 @@ class OamBundleDownloader(
                 if (existingPoiFile != null) {
                     poiFileName = existingPoiFile.name
                     reportExistingFile(
-                        label = "POI",
+                        label = context.resources.getString(R.string.common_poi),
                         file = existingPoiFile,
                         onProgress = progressArbiter::emitForeground,
                     )
@@ -577,14 +587,14 @@ class OamBundleDownloader(
                             entryExtension = ".poi",
                             expectedSize = poiMetadata?.contentLengthBytes,
                         )?.also { archive ->
-                            reportReusableArchive("POI", archive, progressArbiter::emitForeground)
+                            reportReusableArchive(context.resources.getString(R.string.common_poi), archive, progressArbiter::emitForeground)
                         } ?: progressArbiter.runNetwork { networkProgress ->
                             downloadFile(
                                 url = area.poiZipUrl,
                                 dir = downloadDir,
                                 fileName = archiveName,
-                                label = "POI",
-                                progressDetail = "POI zip",
+                                label = context.resources.getString(R.string.common_poi),
+                                progressDetail = context.resources.getString(R.string.download_poi_zip),
                                 bufferSize = OAM_ZIP_DOWNLOAD_BUFFER_SIZE,
                                 progressStepBytes = 2L * 1024 * 1024,
                                 fsync = false,
@@ -601,8 +611,9 @@ class OamBundleDownloader(
                                         extractFirstEntry(
                                             zipFile = archive,
                                             extension = ".poi",
-                                            label = "POI",
+                                            label = context.resources.getString(R.string.common_poi),
                                             extractionKeepAliveState = extractionKeepAliveState,
+                                            onExtractionRunningChanged = onExtractionRunningChanged,
                                             onProgress = extractionProgress,
                                         ) { fileName, input, expectedSize, progress ->
                                             poiRepository.savePoiFileAtomic(
@@ -624,7 +635,7 @@ class OamBundleDownloader(
             }
 
             mapExtraction?.let { extraction ->
-                mapFileName = extraction.await()
+                mapFileName = progressArbiter.awaitExtraction(extraction)
                 mapArchive?.delete()
             }
             if (selection.includeMap) {
@@ -700,9 +711,9 @@ class OamBundleDownloader(
                             phase = "PREPARING",
                             detail =
                                 if (isLargeDetailedDownload) {
-                                    "Large detailed DEM · ${requiredTiles.size} tiles"
+                                    context.resources.getQuantityString(R.plurals.download_large_detailed_dem_tiles, requiredTiles.size, requiredTiles.size)
                                 } else {
-                                    "${selection.demSource.shortLabel} DEM · ${requiredTiles.size} tiles"
+                                    context.resources.getQuantityString(R.plurals.download_dem_tiles, requiredTiles.size, context.resources.getString(selection.demSource.shortLabelRes), requiredTiles.size)
                                 },
                         ),
                     )
@@ -734,8 +745,9 @@ class OamBundleDownloader(
                                                 tileIndex = tileIndex,
                                                 tileCount = requiredTiles.size,
                                                 tileId = safeTileId,
-                                                sourceLabel = selection.demSource.shortLabel,
+                                                sourceLabel = context.resources.getString(selection.demSource.shortLabelRes),
                                                 isLargeDetailedDownload = isLargeDetailedDownload,
+                                                resources = context.resources,
                                             ),
                                         )
                                     },
@@ -763,7 +775,7 @@ class OamBundleDownloader(
                 }
 
             poiExtraction?.let { extraction ->
-                poiFileName = extraction.await()
+                poiFileName = progressArbiter.awaitExtraction(extraction)
                 poiArchive?.delete()
             }
 
@@ -781,7 +793,7 @@ class OamBundleDownloader(
                 if (existingRefugesInfoFile != null) {
                     refugesInfoFileName = existingRefugesInfoFile.name
                     reportExistingFile(
-                        label = "Refuges.info",
+                        label = context.resources.getString(R.string.download_refuges_info),
                         file = existingRefugesInfoFile,
                         onProgress = progressArbiter::emitForeground,
                     )
@@ -789,7 +801,7 @@ class OamBundleDownloader(
                     val mapFile =
                         mapFileForArea(area = area, mapFileName = mapFileName)
                             ?: throw IOException(
-                                "Refuges.info needs the map in this bundle or an installed map for ${area.region}.",
+                                context.resources.getString(R.string.download_refuges_info_needs_the_map_in_this_bundle_or_an_installed_map_for, area.region),
                             )
                     refugesInfoFileName =
                         refugesInfoImporter.importForMap(
@@ -839,46 +851,37 @@ class OamBundleDownloader(
 
     suspend fun deleteBundle(bundle: OamInstalledBundle) {
         withContext(Dispatchers.IO) {
-            val routingFilesUsedByOtherBundles =
-                bundleStore
-                    .listInstalledBundles()
-                    .asSequence()
-                    .filterNot { it.areaId == bundle.areaId }
-                    .flatMap { it.routingFileNames.asSequence() }
-                    .toSet()
+            val otherBundles = bundleStore.listInstalledBundles().filterNot { it.areaId == bundle.areaId }
+            val routingFilesUsedByOtherBundles = otherBundles.flatMap { it.routingFileNames }.toSet()
             val demTilesUsedByOtherBundles =
-                bundleStore
-                    .listInstalledBundles()
-                    .asSequence()
-                    .filterNot { it.areaId == bundle.areaId }
-                    .filter { it.demSource == bundle.demSource }
-                    .flatMap { it.demTileIds.asSequence() }
-                    .toSet()
-            bundle.mapFileName?.let { fileName ->
-                mapRepository
-                    .listMapFiles()
-                    .firstOrNull { it.name == fileName }
-                    ?.let { mapRepository.deleteMapFile(it.absolutePath) }
+                otherBundles.filter { it.demSource == bundle.demSource }.flatMap { it.demTileIds }.toSet()
+            val deletedFiles = mutableListOf<File>()
+            val mapFile = mapRepository.listMapFiles().firstOrNull { it.name == bundle.mapFileName }
+            val poiFiles = poiRepository.listPoiFiles()
+            val poiFile = poiFiles.firstOrNull { it.name == bundle.poiFileName }
+            val refugesFile = poiFiles.firstOrNull { it.name == bundle.refugesInfoFileName }
+            listOfNotNull(mapFile, poiFile, refugesFile).forEach { file ->
+                deletedFiles += file
+                deletedFiles += File(file.parentFile, ".${file.name}.part")
             }
-            bundle.poiFileName?.let { fileName ->
-                poiRepository
-                    .listPoiFiles()
-                    .firstOrNull { it.name == fileName }
-                    ?.let { poiRepository.deletePoiFile(it.absolutePath) }
+            mapFile?.let { mapRepository.deleteMapFile(it.absolutePath) }
+            poiFile?.let { poiRepository.deletePoiFile(it.absolutePath) }
+            refugesFile?.let { poiRepository.deletePoiFile(it.absolutePath) }
+            listOf("${bundle.areaId}.map.zip", "${bundle.areaId}.poi.zip").forEach { name ->
+                val file = File(downloadDir, File(name).name)
+                val partial = File(downloadDir, ".${file.name}.part")
+                deletedFiles += listOf(file, partial)
+                file.delete()
+                partial.delete()
             }
-            bundle.refugesInfoFileName?.let { fileName ->
-                poiRepository
-                    .listPoiFiles()
-                    .firstOrNull { it.name == fileName }
-                    ?.let { poiRepository.deletePoiFile(it.absolutePath) }
-            }
-            deleteZipAndPartial("${bundle.areaId}.map.zip")
-            deleteZipAndPartial("${bundle.areaId}.poi.zip")
             bundle.downloadedRoutingFileNames
                 .filterNot { it in routingFilesUsedByOtherBundles }
                 .forEach { fileName ->
-                    routingSegmentTargetFile(context, fileName).delete()
-                    routingSegmentPartFile(context, fileName).delete()
+                    val file = routingSegmentTargetFile(context, fileName)
+                    val partial = routingSegmentPartFile(context, fileName)
+                    deletedFiles += listOf(file, partial)
+                    file.delete()
+                    partial.delete()
                 }
             RoutingCoverageUtils.clearCaches()
             val remainingMapDemTiles =
@@ -886,15 +889,21 @@ class OamBundleDownloader(
                     .listMapFiles()
                     .flatMap { file -> Dem3CoverageUtils.requiredTileIdsForMap(file).orEmpty() }
                     .toSet()
-            Dem3CoverageUtils.deleteTiles(
-                context = context,
-                tileIds =
-                    bundle.downloadedDemTileIds
-                        .filterNot { it in demTilesUsedByOtherBundles || it in remainingMapDemTiles }
-                        .toSet(),
-                sources = listOf(bundle.demSource),
-            )
+            val removableDemTiles =
+                bundle.downloadedDemTileIds
+                    .filterNot { it in demTilesUsedByOtherBundles || it in remainingMapDemTiles }
+                    .toSet()
+            val demRoot = Dem3CoverageUtils.demRootDir(context, bundle.demSource)
+            removableDemTiles.forEach { tileId ->
+                Dem3CoverageUtils.tileFileCandidates(demRoot, tileId).forEach { file ->
+                    deletedFiles += file
+                    deletedFiles += File(file.parentFile, ".${file.name}.part")
+                }
+                deletedFiles += Dem3CoverageUtils.missingTileMarkerCandidates(demRoot, tileId)
+            }
+            Dem3CoverageUtils.deleteTiles(context, removableDemTiles, sources = listOf(bundle.demSource))
             Dem3CoverageUtils.clearCaches()
+            requireBundleFilesDeleted(deletedFiles)
         }
         bundleStore.remove(bundle.areaId)
     }
@@ -923,11 +932,11 @@ class OamBundleDownloader(
     ): List<String> {
         val mapFile =
             mapFileForArea(area = area, mapFileName = mapFileName)
-                ?: throw IOException("Routing needs the map in this bundle or an installed map for ${area.region}.")
+                ?: throw IOException(context.resources.getString(R.string.download_routing_needs_the_map_in_this_bundle_or_an_installed_map_for, area.region))
         return RoutingCoverageUtils
             .requiredSegmentNamesForMapFile(mapFile)
             ?.sorted()
-            ?: throw IOException("Cannot read map bounds for routing.")
+            ?: throw IOException(context.resources.getString(R.string.download_cannot_read_map_bounds_for_routing))
     }
 
     private suspend fun demTileIdsForArea(
@@ -948,11 +957,11 @@ class OamBundleDownloader(
     ): List<String> {
         val mapFile =
             mapFileForArea(area = area, mapFileName = mapFileName)
-                ?: throw IOException("DEM needs the map in this bundle or an installed map for ${area.region}.")
+                ?: throw IOException(context.resources.getString(R.string.download_dem_needs_the_map_in_this_bundle_or_an_installed_map_for, area.region))
         return Dem3CoverageUtils
             .requiredTileIdsForMap(mapFile)
             ?.sorted()
-            ?: throw IOException("Cannot read map bounds for DEM.")
+            ?: throw IOException(context.resources.getString(R.string.download_cannot_read_map_bounds_for_dem))
     }
 
     private suspend fun mapFileForArea(
@@ -1068,7 +1077,7 @@ class OamBundleDownloader(
         onProgress(
             OamDownloadProgress(
                 phase = "READY",
-                detail = "${file.name} already on watch",
+                detail = context.resources.getString(R.string.download_already_on_watch, file.name),
                 bytesDone = file.length().coerceAtLeast(0L),
                 totalBytes = file.length().takeIf { it > 0L },
             ),
@@ -1087,7 +1096,7 @@ class OamBundleDownloader(
         onProgress(
             OamDownloadProgress(
                 phase = "READY",
-                detail = "$label archive ready",
+                detail = context.resources.getString(R.string.download_archive_ready, label),
                 bytesDone = archive.length().coerceAtLeast(0L),
                 totalBytes = archive.length().takeIf { it > 0L },
             ),
@@ -1123,7 +1132,7 @@ class OamBundleDownloader(
                     url = url,
                     dir = routingSegmentsDir(context),
                     fileName = safeName,
-                    label = "Routing",
+                    label = context.resources.getString(R.string.download_routing),
                     progressDetail = safeName,
                     bufferSize = 512 * 1024,
                     progressStepBytes = 1L * 1024 * 1024,
@@ -1131,7 +1140,7 @@ class OamBundleDownloader(
                     onResponseMetadata = onResponseMetadata,
                     onProgress = onProgress,
                 ).let { downloadedFile ->
-                    runCatching { validateRoutingSegmentIndex(downloadedFile) }
+                    runCatching { validateRoutingSegmentIndex(downloadedFile, resources = context.resources) }
                         .onFailure { error ->
                             DebugTelemetry.log(
                                 OAM_DOWNLOAD_TELEMETRY_TAG,
@@ -1152,7 +1161,7 @@ class OamBundleDownloader(
                     onProgress(
                         OamDownloadProgress(
                             phase = "SKIPPED",
-                            detail = "$safeName unavailable",
+                            detail = context.resources.getString(R.string.download_unavailable, safeName),
                         ),
                     )
                     RoutingSegmentDownloadResult(
@@ -1186,7 +1195,7 @@ class OamBundleDownloader(
                 onProgress(
                     OamDownloadProgress(
                         phase = "READY",
-                        detail = "$safeTileId DEM",
+                        detail = context.resources.getString(R.string.download_dem, safeTileId),
                         bytesDone = targetFile.takeIf { it.exists() }?.length()?.coerceAtLeast(0L) ?: 0L,
                         totalBytes = targetFile.takeIf { it.exists() }?.length()?.takeIf { it > 0L },
                     ),
@@ -1209,8 +1218,8 @@ class OamBundleDownloader(
                         url = request.url,
                         dir = targetFile.parentFile ?: Dem3CoverageUtils.demRootDir(context, source),
                         fileName = targetFile.name,
-                        label = "DEM",
-                        progressDetail = "$safeTileId DEM",
+                        label = context.resources.getString(R.string.maps_dem),
+                        progressDetail = context.resources.getString(R.string.download_dem, safeTileId),
                         bufferSize = 512 * 1024,
                         progressStepBytes = 512L * 1024,
                         fsync = true,
@@ -1247,7 +1256,7 @@ class OamBundleDownloader(
                     onProgress(
                         OamDownloadProgress(
                             phase = "SKIPPED",
-                            detail = "$safeTileId DEM unavailable",
+                            detail = context.resources.getString(R.string.download_dem_unavailable, safeTileId),
                         ),
                     )
                     DemTileDownloadResult(
@@ -1369,21 +1378,12 @@ class OamBundleDownloader(
 
     private suspend fun fetchRemoteMetadata(request: RemoteFileRequest): OamRemoteFileMetadata =
         withContext(Dispatchers.IO) {
-            val connection =
-                (URI(request.url).toURL().openConnection() as HttpURLConnection).apply {
-                    requestMethod = "HEAD"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    instanceFollowRedirects = true
-                    useCaches = false
-                    setRequestProperty("Accept-Encoding", "identity")
-                    setRequestProperty("User-Agent", USER_AGENT)
-                }
+            val connection = connections.metadata(request.url)
             activeConnections.add(connection)
             try {
                 val code = connection.responseCode
                 if (code !in 200..399) {
-                    throw IOException("HTTP $code for ${request.url}")
+                    throw OamMetadataHttpException(context.resources.getString(R.string.download_http_for, request.url, code.toString()))
                 }
                 OamRemoteFileMetadata(
                     url = request.url,
@@ -1415,13 +1415,16 @@ class OamBundleDownloader(
     ): File =
         withContext(Dispatchers.IO) {
             if (!dir.exists() && !dir.mkdirs()) {
-                throw IOException("Cannot create download directory")
+                throw IOException(context.resources.getString(R.string.download_cannot_create_download_directory))
             }
             val safeName = File(fileName).name
             val finalFile = File(dir, safeName)
             val partFile = File(dir, ".$safeName.part")
             var resumeOffset = partFile.takeIf { it.exists() }?.length()?.coerceAtLeast(0L) ?: 0L
             var restartCount = 0
+            var resumeValidator: String? = null
+            var attempt = 0
+            var reconnectReason = "initial"
             val retryBudget = OamDownloadRetryBudget(MAX_IO_RETRIES)
             val downloadStartedAtMs = System.currentTimeMillis()
             var lastSpeedSampleAtMs = downloadStartedAtMs
@@ -1430,43 +1433,55 @@ class OamBundleDownloader(
             while (true) {
                 coroutineContext.ensureActive()
                 val attemptStartOffset = resumeOffset
+                val openingGeneration = activeConnectionRegistry.handoffGeneration
+                attempt++
                 val connection =
                     openConnection(
                         url = url,
                         resumeOffset = resumeOffset,
+                        resumeValidator = resumeValidator,
                     )
-                activeConnections.add(connection)
+                activeConnectionRegistry.registerResumable(connection, openingGeneration)
+                DebugTelemetry.log(
+                    OAM_DOWNLOAD_TELEMETRY_TAG,
+                    "event=http_attempt file=$safeName attempt=$attempt resumeOffset=$resumeOffset " +
+                        "reason=$reconnectReason connection=${System.identityHashCode(connection)}",
+                )
                 try {
+                    activeConnectionRegistry.throwIfHandoffRequested(connection)
                     val code = connection.responseCode
+                    activeConnectionRegistry.throwIfHandoffRequested(connection)
                     val append =
-                        when {
-                            resumeOffset > 0L && code == HttpURLConnection.HTTP_PARTIAL -> true
-                            resumeOffset > 0L && code == HttpURLConnection.HTTP_OK -> {
+                        when (oamResumeResponse(resumeOffset, code)) {
+                            OamResumeResponse.APPEND -> true
+                            OamResumeResponse.RESTART -> {
                                 partFile.delete()
                                 resumeOffset = 0L
                                 restartCount += 1
                                 connection.disconnect()
                                 continue
                             }
-                            resumeOffset > 0L && code == HTTP_RANGE_NOT_SATISFIABLE -> {
-                                partFile.delete()
-                                resumeOffset = 0L
-                                restartCount += 1
-                                connection.disconnect()
-                                continue
-                            }
-                            code == HttpURLConnection.HTTP_OK -> false
-                            else -> throw IOException("HTTP $code for $url")
+                            OamResumeResponse.FRESH -> false
+                            OamResumeResponse.ERROR -> throw IOException(
+                                context.resources.getString(R.string.download_http_for_2, code.toString(), url),
+                            )
                         }
 
                     if (restartCount > MAX_RANGE_RESTARTS) {
-                        throw IOException("Server rejected resume too many times")
+                        throw IOException(context.resources.getString(R.string.download_server_rejected_resume_too_many_times))
                     }
 
                     val expectedTotalBytes =
                         connection.contentLengthLong
                             .takeIf { it > 0L }
                             ?.let { contentLength -> (if (append) resumeOffset else 0L) + contentLength }
+                    resumeValidator =
+                        oamResumeValidator(
+                            connection.getHeaderField("ETag"),
+                            connection.getHeaderField("Last-Modified"),
+                            previousValidator = resumeValidator,
+                            isAppending = append,
+                        )
                     onResponseMetadata(
                         OamRemoteFileMetadata(
                             url = url,
@@ -1526,7 +1541,7 @@ class OamBundleDownloader(
                             }
                         }
                     try {
-                        connection.inputStream.use { input ->
+                        activeConnectionRegistry.checkedInput(connection, connection.inputStream).use { input ->
                             AtomicStreamWriter.writeAtomic(
                                 dir = dir,
                                 fileName = safeName,
@@ -1594,27 +1609,40 @@ class OamBundleDownloader(
                     )
                     return@withContext finalFile
                 } catch (error: IOException) {
+                    val networkHandoff = activeConnectionRegistry.isHandoffRequested(connection)
                     val resumeOffsetAfterFailure =
                         partFile.takeIf { it.exists() }?.length()?.coerceAtLeast(0L) ?: 0L
-                    if (error.isHttpResponseError()) {
-                        throw error
-                    }
-                    if (!retryBudget.shouldRetry(attemptStartOffset, resumeOffsetAfterFailure)) {
+                    val retry =
+                        retryBudget.shouldRetryAfterFailure(
+                            error,
+                            attemptStartOffset,
+                            resumeOffsetAfterFailure,
+                            networkHandoff,
+                            coroutineContext,
+                        )
+                    if (!retry) {
                         throw IOException(
                             oamNoProgressFailureMessage(
                                 fileName = safeName,
                                 maxRetries = MAX_IO_RETRIES,
                                 offset = resumeOffsetAfterFailure,
                                 error = error,
+                                resources = context.resources,
                             ),
                             error,
                         )
                     }
                     resumeOffset = resumeOffsetAfterFailure
+                    reconnectReason = if (networkHandoff) "wifi_recovered" else "io_failure"
+                    DebugTelemetry.log(
+                        OAM_DOWNLOAD_TELEMETRY_TAG,
+                        "event=http_retry file=$safeName attempt=$attempt resumeOffset=$resumeOffset " +
+                            "reason=$reconnectReason ioRetryCount=${retryBudget.currentRetryCount()}",
+                    )
                     onProgress(
                         OamDownloadProgress(
                             phase = "RECONNECTING",
-                            detail = "$progressDetail reconnecting",
+                            detail = context.resources.getString(R.string.download_reconnecting, progressDetail),
                             bytesDone = resumeOffset,
                         ),
                     )
@@ -1631,10 +1659,12 @@ class OamBundleDownloader(
                                 elapsedMs = System.currentTimeMillis() - lastSpeedSampleAtMs,
                             ),
                     )
-                    delay(IO_RETRY_DELAY_MS * retryBudget.currentRetryCount().coerceAtLeast(1))
+                    if (!networkHandoff) {
+                        delay(IO_RETRY_DELAY_MS * retryBudget.currentRetryCount().coerceAtLeast(1))
+                    }
                     continue
                 } finally {
-                    activeConnections.remove(connection)
+                    activeConnectionRegistry.unregisterResumable(connection)
                     connection.disconnect()
                 }
             }
@@ -1642,22 +1672,11 @@ class OamBundleDownloader(
             finalFile
         }
 
-    private fun openConnection(
+    private suspend fun openConnection(
         url: String,
         resumeOffset: Long,
-    ): HttpURLConnection =
-        (URI(url).toURL().openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            useCaches = false
-            setRequestProperty("Accept-Encoding", "identity")
-            setRequestProperty("User-Agent", USER_AGENT)
-            if (resumeOffset > 0L) {
-                setRequestProperty("Range", "bytes=$resumeOffset-")
-            }
-        }
+        resumeValidator: String?,
+    ): HttpURLConnection = connections.download(url, resumeOffset, resumeValidator)
 
     private fun remoteFileName(url: String): String =
         runCatching { File(URI(url).path).name }
@@ -1705,6 +1724,7 @@ class OamBundleDownloader(
         extension: String,
         label: String,
         extractionKeepAliveState: () -> OamDownloadKeepAliveState,
+        onExtractionRunningChanged: (Boolean) -> Unit,
         onProgress: (OamDownloadProgress) -> Unit,
         saveEntry: suspend (
             fileName: String,
@@ -1712,6 +1732,18 @@ class OamBundleDownloader(
             expectedSize: Long?,
             onEntryProgress: (Long) -> Unit,
         ) -> Unit,
+    ): String =
+        runInlineOamExtraction(onExtractionRunningChanged) {
+            extractFirstEntryInline(zipFile, extension, label, extractionKeepAliveState, onProgress, saveEntry)
+        }
+
+    private suspend fun extractFirstEntryInline(
+        zipFile: File,
+        extension: String,
+        label: String,
+        extractionKeepAliveState: () -> OamDownloadKeepAliveState,
+        onProgress: (OamDownloadProgress) -> Unit,
+        saveEntry: suspend (String, ZipInputStream, Long?, (Long) -> Unit) -> Unit,
     ): String =
         withContext(Dispatchers.IO) {
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile), ZIP_READ_BUFFER_SIZE)).use { zip ->
@@ -1802,7 +1834,7 @@ class OamBundleDownloader(
                     return@withContext entryFileName
                 }
             }
-            throw IOException("$label ZIP did not contain a $extension file")
+            throw IOException(context.resources.getString(R.string.download_zip_did_not_contain_a_file, label, extension))
         }
 
     private fun logExtraction(
@@ -1872,15 +1904,19 @@ class OamBundleDownloader(
             wakeLockAcquireAgeMs = keepAliveState.wakeLockAcquireAgeMs,
             wakeLockTimeoutMs = keepAliveState.wakeLockTimeoutMs,
             wakeLockGeneration = keepAliveState.wakeLockGeneration,
+            wakeLockSystemEnabled = keepAliveState.wakeLockSystemEnabled,
+            wakeLockIdentity = keepAliveState.wakeLockIdentity,
+            wakeLockTag = keepAliveState.wakeLockTag,
+            foregroundServiceActive = keepAliveState.foregroundServiceActive,
+            foregroundServiceType = keepAliveState.foregroundServiceType,
+            operationActive = keepAliveState.operationActive,
+            power = if (DebugTelemetry.isEnabled()) extractionPowerSampler.sample() else OamExtractionPowerSnapshot(),
         )
     }
 
     private companion object {
-        private const val CONNECT_TIMEOUT_MS = 20_000
-        private const val READ_TIMEOUT_MS = 60_000
         private const val STALL_CHECK_INTERVAL_MS = 15_000L
         private const val STALL_RECONNECT_TIMEOUT_MS = 75_000L
-        private const val HTTP_RANGE_NOT_SATISFIABLE = 416
         private const val MAX_RANGE_RESTARTS = 1
         private const val MAX_IO_RETRIES = 3
         private const val IO_RETRY_DELAY_MS = 2_000L
@@ -1890,7 +1926,6 @@ class OamBundleDownloader(
         private const val EXTRACTION_STALL_HEARTBEAT_INTERVAL_MS = 30_000L
         private const val LARGE_DETAILED_DEM_TILE_THRESHOLD = 100
         private const val BROUTER_SEGMENTS_BASE_URL = "https://brouter.de/brouter/segments4"
-        private const val USER_AGENT = "GlanceMap-WearOS-OAM-Downloader/1.0 https://www.openandromaps.org"
         private const val OAM_DOWNLOAD_TELEMETRY_TAG = "OamDownload"
     }
 }
@@ -1906,11 +1941,14 @@ private fun validateMapFile(file: File) {
     }
 }
 
-private fun validatePoiFile(file: File) {
+private fun validatePoiFile(
+    file: File,
+    resources: Resources,
+) {
     SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { database ->
         database.rawQuery("PRAGMA quick_check(1)", emptyArray()).use { cursor ->
             check(cursor.moveToFirst() && cursor.getString(0).equals("ok", ignoreCase = true)) {
-                "POI database integrity check failed."
+                resources.getString(R.string.download_poi_database_integrity_check_failed)
             }
         }
     }
@@ -1925,7 +1963,7 @@ internal enum class RemoteMetadataComparison {
 private val OamRemoteFileMetadata.metadataValues: List<Any?>
     get() = listOf(entityTag, lastModifiedMillis, contentLengthBytes)
 
-private fun OamRemoteFileMetadata.isComparable(): Boolean = metadataValues.any { it != null }
+internal fun OamRemoteFileMetadata.isComparable(): Boolean = metadataValues.any { it != null }
 
 internal fun OamRemoteFileMetadata.compareWith(other: OamRemoteFileMetadata): RemoteMetadataComparison =
     when {
@@ -1951,8 +1989,6 @@ private fun Throwable.demTelemetryMessage(): String =
         .replace(Regex("[^A-Za-z0-9._:-]"), "_")
         .take(120)
         .ifBlank { "na" }
-
-private fun Throwable.isHttpResponseError(): Boolean = message?.startsWith("HTTP ", ignoreCase = true) == true
 
 private fun OamRemoteFileMetadata.telemetrySummary(): String = "etag=${entityTag ?: "na"},modified=${lastModifiedMillis ?: "na"},bytes=${contentLengthBytes ?: "na"}"
 

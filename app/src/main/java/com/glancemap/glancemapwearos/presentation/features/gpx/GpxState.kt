@@ -1,5 +1,6 @@
 package com.glancemap.glancemapwearos.presentation.features.gpx
 
+import android.content.res.Resources
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingDashboardSnapshot
 import com.glancemap.glancemapwearos.presentation.formatting.DurationFormatter
 import com.glancemap.glancemapwearos.presentation.formatting.UnitFormatter
@@ -42,9 +43,13 @@ data class GpxFileState(
 
     fun formattedElevationLoss(isMetric: Boolean): Pair<String, String> = UnitFormatter.formatElevation(elevationLoss, isMetric)
 
-    fun formattedEtaShort(): String = DurationFormatter.formatDurationShort(estimatedDurationSec)
+    fun formattedEtaShort(
+        resources: Resources,
+    ): String = DurationFormatter.formatDurationShort(estimatedDurationSec, resources = resources)
 
-    fun formattedActivityDurationShort(): String = DurationFormatter.formatDurationShort(activityDurationSec)
+    fun formattedActivityDurationShort(
+        resources: Resources,
+    ): String = DurationFormatter.formatDurationShort(activityDurationSec, resources = resources)
 
     fun formattedActivityDurationClock(): String {
         val seconds = activityDurationSec
@@ -70,6 +75,8 @@ data class TrackPoint(
     val elevation: Double?,
     val startsNewSegment: Boolean = false,
     val segmentStartReason: String? = null,
+    /** Distance counted across a recorded GPS-gap boundary; other segment starts count none. */
+    val gapDistanceMeters: Double? = null,
     val hasTimestamp: Boolean = false,
     val timeMillis: Long? = null,
     val accuracyMeters: Float? = null,
@@ -105,6 +112,7 @@ data class GpxTrackDetails(
     val elevationGain: Double,
     val startPoint: LatLong?,
     val endPoint: LatLong?,
+    val isActivity: Boolean = false,
 )
 
 data class TrackPosition(
@@ -137,6 +145,7 @@ data class ElevationSample(
     val cumulativeAscent: Double,
     val cumulativeDescent: Double,
     val cumulativeDurationSec: Double?,
+    val gapBefore: Boolean = false,
 )
 
 data class ElevationProfileLocationMarker(

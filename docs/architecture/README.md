@@ -14,6 +14,17 @@ This folder documents the watch-side architecture and major runtime flows.
 - `wear-transfer-service.md`
   - Watch transfer handling (Data Layer + channel + LAN HTTP), session state, lock policy.
 
+- `activity-elevation-profile.md`
+  - Corrected distance, grey gap connectors, loading, and display sampling for saved activities.
+
+- `recording-gpx-metadata.md`
+  - Recorded GPX metadata, auto-pause restart recovery and GPS-gap segment rule.
+
+- `recording-sensor-pipeline.md`
+  - Sensor ownership, freshness, callback/publication diagnostics and SmartTrack motion evidence.
+- `recording-health-services.md`
+  - Experimental capability-gated health metrics, foreground ownership, batching and diagnostic builds.
+
 ## Location Contributor Docs
 
 - `docs/location/ARCHITECTURE.md`

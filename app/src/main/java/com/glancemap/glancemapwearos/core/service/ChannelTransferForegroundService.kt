@@ -10,6 +10,7 @@ import android.os.PowerManager
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.glancemap.glancemapwearos.GlanceMapWearApp
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.service.diagnostics.TransferDiagnostics
 import com.glancemap.glancemapwearos.core.service.transfer.datalayer.ChannelClientStrategy
 import com.glancemap.glancemapwearos.core.service.transfer.datalayer.ChannelTransferAckOutcome
@@ -141,8 +142,10 @@ class ChannelTransferForegroundService : Service() {
         fileName: String,
         inputStream: InputStream,
         expectedSize: Long? = null,
+        expectedSha256: String? = null,
         resumeOffset: Long = 0L,
         keepPartialOnFailure: Boolean = false,
+        keepPartialOnCancel: Boolean = false,
         computeSha256: Boolean = true,
         diagnosticContext: String? = null,
         onProgress: (Long) -> Unit,
@@ -151,8 +154,10 @@ class ChannelTransferForegroundService : Service() {
             fileName = fileName,
             inputStream = inputStream,
             expectedSize = expectedSize,
+            expectedSha256 = expectedSha256,
             resumeOffset = resumeOffset,
             keepPartialOnFailure = keepPartialOnFailure,
+            keepPartialOnCancel = keepPartialOnCancel,
             computeSha256 = computeSha256,
             diagnosticContext = diagnosticContext,
             onProgress = onProgress,
@@ -212,6 +217,7 @@ class ChannelTransferForegroundService : Service() {
             channelReceiver = ChannelClientStrategy(),
             sendAck = dataLayerRepository::sendAck,
             expectedChecksum = request.handoff.expectedChecksum,
+            expectedSize = request.handoff.expectedSize,
             admissionOwner = request.admissionOwner,
         )
 
@@ -221,9 +227,13 @@ class ChannelTransferForegroundService : Service() {
             TransferDiagnostics.log(
                 "Channel",
                 "event=fgs_start_attempt id=${request.transferId} file=${request.fileName} " +
-                    "size=-1 fgsType=dataSync",
+                    "size=${request.handoff.expectedSize ?: "na"} fgsType=dataSync",
             )
-            notificationHelper.startForeground(request.notificationId, request.fileName, "Receiving (Bluetooth)…")
+            notificationHelper.startForeground(
+                request.notificationId,
+                request.fileName,
+                this.getString(R.string.download_receiving_bluetooth),
+            )
             TransferDiagnostics.log(
                 "Channel",
                 "event=fgs_start_success id=${request.transferId} file=${request.fileName}",

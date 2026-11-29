@@ -1,7 +1,13 @@
 package com.glancemap.glancemapwearos.presentation.features.download
 
+import android.content.res.Resources
+import com.glancemap.glancemapwearos.R
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import java.io.File
 import java.util.zip.ZipFile
+import kotlin.coroutines.coroutineContext
 
 @Suppress("ReturnCount")
 internal fun reusableBundleArchiveOrNull(
@@ -34,7 +40,8 @@ internal class OamBundleProgressArbiter(
 ) {
     private val lock = Any()
     private var networkOperationCount = 0
-    private var extractionActive = false
+    private var activeExtraction: Job? = null
+    private var awaitedExtraction: Deferred<*>? = null
     private var latestExtractionProgress: OamDownloadProgress? = null
 
     suspend fun <T> runNetwork(block: suspend ((OamDownloadProgress) -> Unit) -> T): T {
@@ -42,45 +49,72 @@ internal class OamBundleProgressArbiter(
         return try {
             block(::onNetworkProgress)
         } finally {
-            val extractionToShow =
-                synchronized(lock) {
-                    networkOperationCount = (networkOperationCount - 1).coerceAtLeast(0)
-                    latestExtractionProgress.takeIf { networkOperationCount == 0 && extractionActive }
-                }
-            extractionToShow?.let(emit)
+            synchronized(lock) {
+                networkOperationCount = (networkOperationCount - 1).coerceAtLeast(0)
+                emitExtractionIfVisible()
+            }
         }
     }
 
     suspend fun <T> runExtraction(block: suspend ((OamDownloadProgress) -> Unit) -> T): T {
+        val extractionJob = coroutineContext.job
         synchronized(lock) {
-            extractionActive = true
+            activeExtraction = extractionJob
             latestExtractionProgress = null
         }
         return try {
             block(::onExtractionProgress)
         } finally {
             synchronized(lock) {
-                extractionActive = false
+                activeExtraction = null
                 latestExtractionProgress = null
             }
         }
     }
 
+    suspend fun <T> awaitExtraction(extraction: Deferred<T>): T =
+        try {
+            synchronized(lock) {
+                awaitedExtraction = extraction
+                emitExtractionIfVisible()
+            }
+            extraction.await()
+        } finally {
+            synchronized(lock) { awaitedExtraction = null }
+        }
+
     fun emitForeground(progress: OamDownloadProgress) {
-        emit(progress)
+        synchronized(lock) { emit(progress) }
     }
 
     private fun onNetworkProgress(progress: OamDownloadProgress) {
-        emit(progress)
+        synchronized(lock) { emit(progress) }
     }
 
     private fun onExtractionProgress(progress: OamDownloadProgress) {
-        val shouldEmit =
-            synchronized(lock) {
-                latestExtractionProgress = progress
-                networkOperationCount == 0
-            }
-        if (shouldEmit) emit(progress)
+        synchronized(lock) {
+            latestExtractionProgress = progress
+            emitExtractionIfVisible()
+        }
+    }
+
+    private fun emitExtractionIfVisible() {
+        if (activeExtraction != null && activeExtraction === awaitedExtraction && networkOperationCount == 0) {
+            latestExtractionProgress?.let(emit)
+        }
+    }
+}
+
+/** Runs only while the foreground-service-owned local archive writer is executing. */
+internal suspend fun <T> runInlineOamExtraction(
+    onExtractionRunningChanged: (Boolean) -> Unit,
+    block: suspend () -> T,
+): T {
+    onExtractionRunningChanged(true)
+    return try {
+        block()
+    } finally {
+        onExtractionRunningChanged(false)
     }
 }
 
@@ -123,27 +157,29 @@ internal fun shouldFetchRemoteMetadataBeforeDownload(
     forceDownload: Boolean = false,
 ): Boolean = !forceDownload && (localFileAvailable || completedArchiveAvailable)
 
+// Keep the existing UI API; resource-backed defaults and labels do not change its inputs.
+@Suppress("LongParameterList")
 internal fun OamDownloadProgress.withDemBatchContext(
     tileIndex: Int,
     tileCount: Int,
     tileId: String,
     sourceLabel: String,
     isLargeDetailedDownload: Boolean,
+    resources: Resources,
 ): OamDownloadProgress =
     copy(
         detail =
-            buildString {
+            resources.getString(
+                R.string.download_dem_tile_progress_detail,
                 if (isLargeDetailedDownload) {
-                    append("Large detailed DEM")
+                    resources.getString(
+                        R.string.download_large_detailed_dem,
+                    )
                 } else {
-                    append(sourceLabel)
-                    append(" DEM")
-                }
-                append(' ')
-                append(tileIndex + 1)
-                append('/')
-                append(tileCount)
-                append(" · ")
-                append(tileId)
-            },
+                    resources.getString(R.string.download_dem, sourceLabel)
+                },
+                tileIndex + 1,
+                tileCount,
+                tileId,
+            ),
     )

@@ -1,5 +1,7 @@
 package com.glancemap.glancemapwearos.presentation.features.download
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -7,6 +9,7 @@ import org.junit.Test
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.coroutines.EmptyCoroutineContext
 
 class OamNetworkHandoffAndRetryTest {
     @Test
@@ -45,24 +48,46 @@ class OamNetworkHandoffAndRetryTest {
     }
 
     @Test
-    fun `consecutive no-progress failures remain bounded`() {
-        val budget = OamDownloadRetryBudget(maxNoProgressRetries = 3)
+    fun plannedHandoffDoesNotSpendOrResetNoProgressFailureBudget() {
+        val budget = OamDownloadRetryBudget(maxNoProgressRetries = 1)
+        assertTrue(budget.shouldRetry(100, 100))
+        assertTrue(budget.shouldRetry(100, 100, networkHandoff = true))
+        assertEquals(1, budget.currentRetryCount())
+        assertFalse(budget.shouldRetry(100, 100))
+    }
 
-        assertTrue(budget.shouldRetry(attemptStartOffset = 0L, resumeOffsetAfterFailure = 0L))
-        assertTrue(budget.shouldRetry(attemptStartOffset = 0L, resumeOffsetAfterFailure = 0L))
-        assertTrue(budget.shouldRetry(attemptStartOffset = 0L, resumeOffsetAfterFailure = 0L))
-        assertFalse(budget.shouldRetry(attemptStartOffset = 0L, resumeOffsetAfterFailure = 0L))
+    @Test
+    fun bytesWrittenBeforeHandoffStillResetTheFailureBudget() {
+        val budget = OamDownloadRetryBudget(maxNoProgressRetries = 1)
+        assertTrue(budget.shouldRetry(100, 100))
+        assertTrue(budget.shouldRetry(100, 124, networkHandoff = true))
+        assertEquals(0, budget.currentRetryCount())
+        assertTrue(budget.shouldRetry(124, 124))
+    }
 
-        val message =
-            oamNoProgressFailureMessage(
-                fileName = "area.map.zip",
-                maxRetries = 3,
-                offset = 0L,
-                error = IOException("Socket closed"),
-            )
-        assertTrue(message.contains("No payload progress"))
-        assertTrue(message.contains("area.map.zip"))
-        assertTrue(message.contains("Socket closed"))
+    @Test
+    fun userCancellationWinsOverPendingHandoffWithoutSpendingRetryBudget() {
+        val budget = OamDownloadRetryBudget(maxNoProgressRetries = 1)
+        val owner = Job().apply { cancel() }
+        val failure =
+            runCatching {
+                budget.shouldRetryAfterFailure(IOException("Socket closed"), 4, 4, true, owner)
+            }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertEquals(0, budget.currentRetryCount())
+    }
+
+    @Test
+    fun ordinaryIoAndHttpErrorsKeepTheirRetryPolicy() {
+        val budget = OamDownloadRetryBudget(maxNoProgressRetries = 1)
+        assertTrue(budget.shouldRetryAfterFailure(IOException("Socket closed"), 0, 0, false, EmptyCoroutineContext))
+        assertFalse(budget.shouldRetryAfterFailure(IOException("Socket closed"), 0, 0, false, EmptyCoroutineContext))
+        val http = IOException("HTTP 404")
+        val failure =
+            runCatching {
+                budget.shouldRetryAfterFailure(http, 0, 0, true, EmptyCoroutineContext)
+            }.exceptionOrNull()
+        assertEquals(http, failure)
     }
 
     @Test

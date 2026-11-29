@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -30,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -48,6 +50,7 @@ import androidx.wear.compose.material3.Text
 import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.service.diagnostics.CompassHeadingReferenceDiagnostics
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
+import com.glancemap.glancemapwearos.data.repository.MapFocusControl
 import com.glancemap.glancemapwearos.presentation.features.maps.RotatableMarker
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.GuidanceMode
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.TurnByTurnGuidanceState
@@ -70,6 +73,10 @@ import org.mapsforge.map.android.view.MapView
 )
 @Composable
 internal fun BoxScope.NavigateOverlaysLayer(
+    mapFocusMode: Boolean,
+    mapFocusVisibleControls: Set<MapFocusControl>,
+    onEnterMapFocus: () -> Unit,
+    onExitMapFocus: () -> Unit,
     mapView: MapView,
     mapAppearanceApplyInProgress: Boolean,
     slopeOverlayToggleEnabled: Boolean,
@@ -86,6 +93,7 @@ internal fun BoxScope.NavigateOverlaysLayer(
     liveDistanceLabel: String?,
     zoomLabelTopPadding: Dp,
     liveElevationIconSize: Dp,
+    clockChipWidth: Dp,
     northIndicatorMode: String,
     mapRotationDeg: Float,
     navigationMarkerAnchorMode: String,
@@ -146,6 +154,9 @@ internal fun BoxScope.NavigateOverlaysLayer(
     lastKnownLocation: LatLong?,
     onRecenter: () -> Unit,
     onRecenterRequested: () -> Unit,
+    autoRecenterEnabled: Boolean,
+    autoRecenterDelay: Int,
+    onToggleAutoRecenter: () -> Unit,
     onToggleOrientation: () -> Unit,
     isOfflineMode: Boolean,
     selectingGpxPointB: Boolean,
@@ -176,6 +187,17 @@ internal fun BoxScope.NavigateOverlaysLayer(
     onDismissStartDecisionPrompt: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
+    val mapChrome =
+        mapFocusChromePolicy(
+            mapFocusMode = mapFocusMode,
+            dashboardFullscreen =
+                turnByTurnFullScreenExpanded ||
+                    recordingDashboardFullScreenExpanded ||
+                    combinedGuidanceRecordingFullScreenExpanded,
+            visibleControls = mapFocusVisibleControls,
+            toolsAvailable = !routeToolModeActive,
+        )
     val headingReferenceTestActive by CompassHeadingReferenceDiagnostics.active.collectAsState()
     var liveDistanceLineStart by
         remember(mapView, locationMarker, lastKnownLocation) {
@@ -184,30 +206,25 @@ internal fun BoxScope.NavigateOverlaysLayer(
     var showRouteCompleteRecordingPrompt by remember(traceRecordingState.startedAtMillis) {
         mutableStateOf(false)
     }
-    val slopeIndicatorButtonSize =
-        when (screenSize) {
-            WearScreenSize.LARGE -> 28.dp
-            WearScreenSize.MEDIUM -> 26.dp
-            WearScreenSize.SMALL -> 24.dp
-        }
-    val slopeIndicatorToolGap =
-        when (screenSize) {
-            WearScreenSize.LARGE -> 5.dp
-            WearScreenSize.MEDIUM -> 4.dp
-            WearScreenSize.SMALL -> 3.dp
-        }
-    val showSlopeIndicatorAccessory = slopeOverlayToggleEnabled && slopeOverlayEnabled && slopeOverlayProcessing
-    val routeShortcutAccessoryWidth =
-        if (showSlopeIndicatorAccessory) {
-            slopeIndicatorButtonSize + slopeIndicatorToolGap
-        } else {
-            0.dp
-        }
-    val suppressLiveMetricsForPoi = poiTapMessage != null
+    val suppressLiveMetricsForPoi = poiTapMessage != null || !mapChrome.shows(MapFocusControl.LIVE_METRICS)
+    val guidanceRemainingDisplay =
+        GuidanceMapRemainingDisplayState(
+            enabled = turnByTurnMapProgressEnabled,
+            guidanceActive = turnByTurnGuidanceState.active,
+            paused = turnByTurnGuidancePaused,
+            offRoute = turnByTurnGuidanceState.offRoute,
+            guideBackToRouteActive = guideBackToRouteActive,
+            suppressed =
+                mapFocusMode ||
+                    poiTapMessage != null ||
+                    turnByTurnFullScreenExpanded ||
+                    recordingDashboardFullScreenExpanded ||
+                    combinedGuidanceRecordingFullScreenExpanded,
+        )
     val suppressCompactGuidancePopup =
         shouldSuppressCompactGuidancePopup(
             navMode = navMode,
-            liveElevationEnabled = liveElevationEnabled,
+            liveElevationEnabled = liveElevationEnabled && mapChrome.shows(MapFocusControl.LIVE_METRICS),
             shortcutTrayExpanded = shortcutTrayExpanded,
         )
     val hasTurnByTurnDecisionPrompt = startDecisionPrompt != null || showGuideBackPrompt
@@ -296,34 +313,42 @@ internal fun BoxScope.NavigateOverlaysLayer(
     RouteToolInlineProgressBanner(
         visible = mapAppearanceApplyInProgress,
         message = stringResource(R.string.navigation_updating_map),
-        startInset = sideButtonEdgePadding + sideButtonSize + 8.dp,
-        endInset = sideButtonEdgePadding + sideButtonSize + routeShortcutAccessoryWidth + 8.dp,
+        startInset =
+            if (mapChrome.shows(MapFocusControl.MENU_BUTTON)) {
+                sideButtonEdgePadding + sideButtonSize + 8.dp
+            } else {
+                8.dp
+            },
+        endInset =
+            sideButtonEdgePadding +
+                (if (mapFocusMode) 48.dp else sideButtonSize) + 8.dp,
     )
 
-    SlopeOverlayStatusIndicator(
-        visible = slopeOverlayToggleEnabled,
-        processing = slopeOverlayProcessing,
-        progressPercent = slopeOverlayProgressPercent,
-        enabled = slopeOverlayEnabled,
-        screenSize = screenSize,
-        sideButtonEdgePadding = sideButtonEdgePadding,
-        sideButtonSize = sideButtonSize,
-    )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val controlRadius = terrainIndicatorControlRadius(maxWidth, maxHeight, sideButtonEdgePadding, sideButtonSize)
+        SlopeOverlayStatusIndicator(
+            visible = slopeOverlayToggleEnabled,
+            processing = rememberShownWhenSlow(slopeOverlayProcessing),
+            progressPercent = slopeOverlayProgressPercent,
+            enabled = slopeOverlayEnabled,
+            screenSize = screenSize,
+            modifier = Modifier.terrainIndicatorRingOffset(maxWidth, controlRadius),
+        )
+    }
 
     PanningLiveMetricsOverlay(
         navMode = navMode,
-        screenSize = screenSize,
         liveElevationEnabled = liveElevationEnabled && !suppressLiveMetricsForPoi,
         liveElevationLabel = liveElevationLabel,
         liveDistanceEnabled = liveDistanceEnabled && !suppressLiveMetricsForPoi,
         liveDistanceLabel = liveDistanceLabel,
-        zoomLabelTopPadding = zoomLabelTopPadding,
         liveElevationIconSize = liveElevationIconSize,
-        navButtonBottomPadding = navButtonBottomPadding,
-        navButtonSize = navButtonSize,
+        edgePadding = sideButtonEdgePadding,
+        sideButtonSize = sideButtonSize,
+        clockWidth = clockChipWidth,
     )
 
-    if (!suppressMapControlsForGuidance) {
+    if (mapChrome.shows(MapFocusControl.NORTH_INDICATOR) && !suppressMapControlsForGuidance) {
         NorthIndicatorOverlay(
             northIndicatorMode = northIndicatorMode,
             navMode = navMode,
@@ -334,10 +359,10 @@ internal fun BoxScope.NavigateOverlaysLayer(
         )
     }
 
-    if (!suppressMapControlsForGuidance && showZoomPlusButton) {
+    if (mapChrome.shows(MapFocusControl.ZOOM_PLUS) && !suppressMapControlsForGuidance && showZoomPlusButton) {
         CurvedLayout(
             modifier = Modifier.fillMaxSize(),
-            anchor = 320f,
+            anchor = 308f,
             anchorType = AnchorType.Center,
         ) {
             curvedComposable(
@@ -361,17 +386,17 @@ internal fun BoxScope.NavigateOverlaysLayer(
                         modifier =
                             Modifier
                                 .size(zoomIconSize)
-                                .rotate(40f),
+                                .rotate(52f),
                     )
                 }
             }
         }
     }
 
-    if (!suppressMapControlsForGuidance && showZoomMinusButton) {
+    if (mapChrome.shows(MapFocusControl.ZOOM_MINUS) && !suppressMapControlsForGuidance && showZoomMinusButton) {
         CurvedLayout(
             modifier = Modifier.fillMaxSize(),
-            anchor = 338f,
+            anchor = 330f,
             anchorType = AnchorType.Center,
         ) {
             curvedComposable(
@@ -395,14 +420,14 @@ internal fun BoxScope.NavigateOverlaysLayer(
                         modifier =
                             Modifier
                                 .size(zoomIconSize)
-                                .rotate(112f),
+                                .rotate(120f),
                     )
                 }
             }
         }
     }
 
-    if (!suppressMapControlsForGuidance) {
+    if (mapChrome.shows(MapFocusControl.SCALE) && !suppressMapControlsForGuidance) {
         scaleIndicator?.let { indicator ->
             val scaleFontScale = LocalDensity.current.fontScale
             val scaleTopPadding = zoomLabelTopPadding + if (scaleFontScale > 1f) 4.dp else 0.dp
@@ -463,35 +488,41 @@ internal fun BoxScope.NavigateOverlaysLayer(
         onCancel = onCancelSelectingGpxPointB,
     )
 
-    IconButton(
-        onClick = onMenuClick,
-        modifier =
-            Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = sideButtonEdgePadding)
-                .size(sideButtonSize),
-        colors =
-            IconButtonDefaults.iconButtonColors(
-                containerColor = Color.Black.copy(alpha = 0.7f),
-                contentColor = Color.White,
-            ),
-    ) {
-        Icon(Icons.Default.Menu, "Menu", Modifier.size(sideButtonIconSize))
+    if (mapChrome.shows(MapFocusControl.MENU_BUTTON)) {
+        IconButton(
+            onClick = onMenuClick,
+            modifier =
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = sideButtonEdgePadding)
+                    .size(sideButtonSize),
+            colors =
+                IconButtonDefaults.iconButtonColors(
+                    containerColor = Color.Black.copy(alpha = 0.7f),
+                    contentColor = Color.White,
+                ),
+        ) {
+            Icon(Icons.Default.Menu, stringResource(R.string.navigate_menu), Modifier.size(sideButtonIconSize))
+        }
     }
 
-    if (!suppressMapControlsForGuidance && !routeToolModeActive) {
+    if (mapChrome.showToolsControl) {
         RouteShortcutTray(
             expanded = shortcutTrayExpanded,
+            mapFocusMode = mapFocusMode,
             keepAppOpen = keepAppOpen,
             edgePadding = sideButtonEdgePadding,
             anchorSize = sideButtonSize,
-            adjacentAccessoryWidth = routeShortcutAccessoryWidth,
             actionHeight = sideButtonSize,
             iconSize = sideButtonIconSize,
             onToggleExpanded = onShortcutTrayToggle,
             onKeepAppOpenClick = onKeepAppOpenToggle,
             onGpxToolsClick = onGpxToolsClick,
             onCreatePoiClick = onCreatePoiClick,
+            onMapFocusClick = {
+                onShortcutTrayDismiss()
+                if (mapFocusMode) onExitMapFocus() else onEnterMapFocus()
+            },
             recordingActive = traceRecordingState.active,
             recordingPaused = traceRecordingState.paused,
             recordingSaving = traceRecordingState.saving,
@@ -499,31 +530,20 @@ internal fun BoxScope.NavigateOverlaysLayer(
             onRecordingClick = onRecordingClick,
             onHeadingReferenceMark = { referenceHeadingDeg ->
                 val result = CompassHeadingReferenceDiagnostics.recordReference(referenceHeadingDeg)
-                Toast.makeText(context, result.userMessage, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, resources.getString(result.userMessageRes), Toast.LENGTH_SHORT).show()
             },
         )
     }
 
     GuidanceMapRemainingOverlay(
         state = turnByTurnGuidanceState,
-        displayState =
-            GuidanceMapRemainingDisplayState(
-                enabled = turnByTurnMapProgressEnabled,
-                guidanceActive = turnByTurnGuidanceState.active,
-                paused = turnByTurnGuidancePaused,
-                offRoute = turnByTurnGuidanceState.offRoute,
-                guideBackToRouteActive = guideBackToRouteActive,
-                suppressed =
-                    poiTapMessage != null ||
-                        turnByTurnFullScreenExpanded ||
-                        recordingDashboardFullScreenExpanded ||
-                        combinedGuidanceRecordingFullScreenExpanded,
-            ),
+        displayState = guidanceRemainingDisplay,
         isMetric = isMetric,
         edgePadding = sideButtonEdgePadding,
     )
 
     NavModeButtonOverlay(
+        visible = mapChrome.shows(MapFocusControl.NAV_MODE_BUTTON),
         mapView = mapView,
         navMode = navMode,
         isOfflineMode = isOfflineMode,
@@ -536,6 +556,9 @@ internal fun BoxScope.NavigateOverlaysLayer(
         navButtonIconSize = navButtonIconSize,
         onRecenter = onRecenter,
         onRecenterRequested = onRecenterRequested,
+        autoRecenterEnabled = autoRecenterEnabled,
+        autoRecenterDelay = autoRecenterDelay,
+        onToggleAutoRecenter = onToggleAutoRecenter,
         onToggleOrientation = onToggleOrientation,
         navigationMarkerAnchorMode = navigationMarkerAnchorMode,
         isScreenInteractive = isScreenInteractive,

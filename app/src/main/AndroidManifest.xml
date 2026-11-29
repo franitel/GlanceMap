@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Health Services is loaded only on API 30+; older watches retain raw recording sensors. -->
+    <uses-sdk tools:overrideLibrary="androidx.health.services.client" />
 
     <uses-feature android:name="android.hardware.type.watch" />
     <uses-feature
@@ -50,8 +54,10 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
-    <uses-permission android:name="android.permission.BODY_SENSORS" />
-    <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
+    <uses-permission
+        android:name="android.permission.BODY_SENSORS"
+        android:maxSdkVersion="35" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -64,6 +70,7 @@
     <!-- Foreground service permissions -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <queries>
@@ -80,6 +87,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault"
         android:usesCleartextTraffic="true">
@@ -94,6 +102,7 @@
 
         <activity
             android:name=".presentation.MainActivity"
+            android:configChanges="locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity="">
@@ -106,6 +115,11 @@
         <service
             android:name=".core.service.location.service.LocationService"
             android:foregroundServiceType="location"
+            android:exported="false" />
+
+        <service
+            android:name=".presentation.features.recording.health.RecordingHealthForegroundService"
+            android:foregroundServiceType="health"
             android:exported="false" />
 
         <service
@@ -125,6 +139,11 @@
 
         <service
             android:name=".presentation.features.download.OamDownloadForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <service
+            android:name=".presentation.features.maps.theme.StandaloneDemDownloadForegroundService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 

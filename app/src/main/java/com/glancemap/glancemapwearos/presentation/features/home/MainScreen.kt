@@ -2,7 +2,13 @@
 
 package com.glancemap.glancemapwearos.presentation.features.home
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,7 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -56,8 +65,14 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import androidx.wear.tooling.preview.devices.WearDevices
+import com.glancemap.glancemapwearos.R
+import com.glancemap.glancemapwearos.presentation.features.navigate.hasForegroundLocationPermission
+import com.glancemap.glancemapwearos.presentation.features.navigate.rememberLocationPermissionState
 import com.glancemap.glancemapwearos.presentation.features.settings.SettingsViewModel
 import com.glancemap.glancemapwearos.presentation.navigation.WatchRoutes
+import com.glancemap.glancemapwearos.presentation.ui.WearActionButtonRole
+import com.glancemap.glancemapwearos.presentation.ui.WearActionDialog
+import com.glancemap.glancemapwearos.presentation.ui.WearActionDialogButton
 import com.glancemap.glancemapwearos.presentation.ui.WearScreenEdgeScrollIndicator
 import com.glancemap.glancemapwearos.presentation.ui.WearScreenSize
 import com.glancemap.glancemapwearos.presentation.ui.cappedFontScale
@@ -70,11 +85,36 @@ import kotlinx.coroutines.flow.flowOf
 fun MainScreen(
     navController: NavHostController,
     settingsViewModel: SettingsViewModel? = null,
+    onNavigateClick: () -> Unit = { navController.navigate(WatchRoutes.NAVIGATE) },
 ) {
+    val resources = LocalResources.current
+    val context = LocalContext.current
     val offlineModeFlow = settingsViewModel?.offlineMode ?: flowOf(false)
     val offlineMode by offlineModeFlow.collectAsState(initial = false)
     val fontScale = LocalDensity.current.fontScale
     var gpsStatusMessage by remember { mutableStateOf<String?>(null) }
+    var showLocationPrompt by remember { mutableStateOf(false) }
+    var showPermissionSettings by remember { mutableStateOf(false) }
+
+    fun enableGps() {
+        settingsViewModel?.setOfflineMode(false)
+        gpsStatusMessage = resources.getString(R.string.navigation_gps_activated)
+    }
+
+    val locationPermission =
+        rememberLocationPermissionState(context) { granted ->
+            if (granted) {
+                showLocationPrompt = false
+                enableGps()
+            } else {
+                showPermissionSettings = true
+                showLocationPrompt = true
+            }
+        }
+    val permissionSettings =
+        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (hasForegroundLocationPermission(context)) enableGps() else showLocationPrompt = true
+        }
 
     LaunchedEffect(gpsStatusMessage) {
         if (gpsStatusMessage == null) return@LaunchedEffect
@@ -223,7 +263,7 @@ fun MainScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     HomeActionButton(
-                        label = "POI",
+                        label = stringResource(R.string.common_poi),
                         icon = Icons.Filled.Place,
                         width = centerButtonWidth,
                         height = centerButtonHeight,
@@ -232,7 +272,7 @@ fun MainScreen(
                         onClick = { navController.navigate(WatchRoutes.POI) },
                     )
                     HomeActionButton(
-                        label = "GPX",
+                        label = stringResource(R.string.common_gpx),
                         icon = Icons.Filled.Timeline,
                         width = centerButtonWidth,
                         height = centerButtonHeight,
@@ -241,7 +281,7 @@ fun MainScreen(
                         onClick = { navController.navigate(WatchRoutes.GPX) },
                     )
                     HomeActionButton(
-                        label = "Maps",
+                        label = stringResource(R.string.download_maps),
                         icon = Icons.Filled.Map,
                         width = centerButtonWidth,
                         height = centerButtonHeight,
@@ -267,15 +307,23 @@ fun MainScreen(
                         .offset(y = centerRowYOffset)
                         .padding(start = navigateIconEdgePadding),
                 onGpsClick = {
-                    val nextOfflineMode = !offlineMode
-                    settingsViewModel?.setOfflineMode(nextOfflineMode)
-                    gpsStatusMessage = if (nextOfflineMode) "GPS deactivated" else "GPS activated"
+                    when (homeGpsToggleAction(offlineMode, hasForegroundLocationPermission(context))) {
+                        HomeGpsToggleAction.TURN_OFF -> {
+                            settingsViewModel?.setOfflineMode(true)
+                            gpsStatusMessage = resources.getString(R.string.navigation_gps_deactivated)
+                        }
+                        HomeGpsToggleAction.TURN_ON -> enableGps()
+                        HomeGpsToggleAction.REQUEST_LOCATION -> {
+                            showPermissionSettings = false
+                            showLocationPrompt = true
+                        }
+                    }
                 },
                 onDownloadClick = { navController.navigate(WatchRoutes.DOWNLOAD) },
             )
 
             IconButton(
-                onClick = { navController.navigate(WatchRoutes.NAVIGATE) },
+                onClick = onNavigateClick,
                 modifier =
                     Modifier
                         .align(Alignment.CenterEnd)
@@ -291,7 +339,7 @@ fun MainScreen(
             ) {
                 Icon(
                     imageVector = Icons.Default.Explore,
-                    contentDescription = "Navigate",
+                    contentDescription = stringResource(R.string.navigation_navigate),
                     modifier = Modifier.size(navigateIconSize),
                 )
             }
@@ -311,7 +359,7 @@ fun MainScreen(
             ) {
                 Icon(
                     imageVector = Icons.Default.Settings,
-                    contentDescription = "Settings",
+                    contentDescription = stringResource(R.string.common_settings),
                     modifier =
                         Modifier
                             .offset(y = settingsIconYOffset)
@@ -326,6 +374,57 @@ fun MainScreen(
                 )
             }
         }
+    }
+    WearActionDialog(
+        visible = showLocationPrompt,
+        title = stringResource(R.string.settings_permission_needed),
+        onDismissRequest = { showLocationPrompt = false },
+        buttons =
+            buildList {
+                add(
+                    WearActionDialogButton(
+                        text =
+                            stringResource(
+                                if (showPermissionSettings) {
+                                    R.string.first_run_permission_settings
+                                } else {
+                                    R.string.common_continue
+                                },
+                            ),
+                        onClick = {
+                            showLocationPrompt = false
+                            if (showPermissionSettings) {
+                                permissionSettings.launch(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null),
+                                    ),
+                                )
+                            } else {
+                                locationPermission.launchPermissions()
+                            }
+                        },
+                    ),
+                )
+                add(
+                    WearActionDialogButton(
+                        stringResource(R.string.navigate_later),
+                        onClick = { showLocationPrompt = false },
+                        role = WearActionButtonRole.Secondary,
+                    ),
+                )
+            },
+    ) {
+        Text(
+            stringResource(
+                if (showPermissionSettings) {
+                    R.string.first_run_location_off_message
+                } else {
+                    R.string.navigate_location_permission_required_for_this_screen
+                },
+            ),
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -355,6 +454,8 @@ private fun GpsStatusOverlay(
 }
 
 @Composable
+// Resource-call wrapping increases line count; keep the existing flow together.
+@Suppress("LongMethod")
 private fun LeftHomeRail(
     offlineMode: Boolean,
     buttonWidth: Dp,
@@ -389,7 +490,14 @@ private fun LeftHomeRail(
         ) {
             Icon(
                 imageVector = if (offlineMode) Icons.Filled.LocationDisabled else Icons.Filled.MyLocation,
-                contentDescription = if (offlineMode) "Offline mode" else "Online mode",
+                contentDescription =
+                    if (offlineMode) {
+                        stringResource(
+                            R.string.navigation_offline_mode,
+                        )
+                    } else {
+                        stringResource(R.string.navigation_online_mode)
+                    },
                 modifier = Modifier.size(iconSize),
             )
         }
@@ -414,7 +522,7 @@ private fun LeftHomeRail(
         ) {
             Icon(
                 imageVector = Icons.Filled.Download,
-                contentDescription = "Download",
+                contentDescription = stringResource(R.string.common_download),
                 modifier = Modifier.size(iconSize),
             )
         }
@@ -454,8 +562,9 @@ private fun HomeActionButton(
             Spacer(Modifier.size(if (compact) 4.dp else ButtonDefaults.IconSpacing))
             Text(
                 text = label,
+                modifier = Modifier.basicMarquee(),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                overflow = TextOverflow.Visible,
             )
         } else {
             Box(

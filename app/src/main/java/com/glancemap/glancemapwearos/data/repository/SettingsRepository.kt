@@ -27,6 +27,8 @@ interface SettingsRepository {
         const val TIME_FORMAT_24_HOUR = "24_HOUR"
         const val TIME_FORMAT_12_HOUR = "12_HOUR"
 
+        const val DEFAULT_BACK_BUTTON_CLOSES_APP = false
+
         const val DEFAULT_GPS_INTERVAL_MS = 3000L
         const val DEFAULT_AMBIENT_GPS_INTERVAL_MS = 60_000L
         const val DIAGNOSTICS_CAPTURE_MODE_FULL = "FULL"
@@ -50,7 +52,11 @@ interface SettingsRepository {
         const val RECORDING_AUTO_PAUSE_OFF = "OFF"
         const val RECORDING_AUTO_PAUSE_BIKE_ONLY = "BIKE_ONLY"
         const val RECORDING_AUTO_PAUSE_ALWAYS = "ALWAYS"
-        const val DEFAULT_RECORDING_AUTO_PAUSE_MODE = RECORDING_AUTO_PAUSE_ALWAYS
+        const val DEFAULT_RECORDING_AUTO_PAUSE_MODE = RECORDING_AUTO_PAUSE_OFF
+        const val DEFAULT_KEEP_APP_OPEN = true
+        const val MAP_FOCUS_AUTO_DELAY_DEFAULT_SECONDS = 5
+        const val MAP_FOCUS_AUTO_DELAY_MIN_SECONDS = 1
+        const val MAP_FOCUS_AUTO_DELAY_MAX_SECONDS = 20
         const val RECORDING_TRACK_SMOOTHING_OFF = "OFF"
         const val RECORDING_TRACK_SMOOTHING_ADAPTIVE = "ADAPTIVE"
         const val RECORDING_TRACK_SMOOTHING_STRONG = "STRONG"
@@ -648,6 +654,10 @@ interface SettingsRepository {
 
     suspend fun setNavigationMarkerAnchorMode(mode: String)
 
+    val terrain3dEnabled: Flow<Boolean>
+
+    suspend fun setTerrain3dEnabled(enabled: Boolean)
+
     val liveElevation: Flow<Boolean>
 
     suspend fun setLiveElevation(enabled: Boolean)
@@ -717,6 +727,10 @@ interface SettingsRepository {
     val keepAppOpenTipShown: Flow<Boolean>
 
     suspend fun setKeepAppOpenTipShown(shown: Boolean)
+
+    val missingMapPromptDisabled: Flow<Boolean>
+
+    suspend fun setMissingMapPromptDisabled(disabled: Boolean)
 
     val compassMode: Flow<Boolean>
 
@@ -813,6 +827,25 @@ interface SettingsRepository {
     val backButtonExitsNavigation: Flow<Boolean>
 
     suspend fun setBackButtonExitsNavigation(enabled: Boolean)
+
+    val mapFocusVisibleControls: Flow<Set<MapFocusControl>>
+
+    val mapFocusAutoEnabled: Flow<Boolean>
+
+    suspend fun setMapFocusAutoEnabled(enabled: Boolean)
+
+    val mapFocusAutoDelaySeconds: Flow<Int>
+
+    suspend fun setMapFocusAutoDelaySeconds(seconds: Int)
+
+    suspend fun setMapFocusControlVisible(
+        control: MapFocusControl,
+        visible: Boolean,
+    )
+
+    val backButtonClosesApp: Flow<Boolean>
+
+    suspend fun setBackButtonClosesApp(enabled: Boolean)
 
     val poiIconSizePx: Flow<Int>
 

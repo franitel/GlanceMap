@@ -1,6 +1,8 @@
 package com.glancemap.glancemapwearos.presentation.features.download
 
 import android.content.Context
+import android.content.res.Resources
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.maps.DemSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +27,7 @@ data class OamOwnedDownloadState(
     val detail: String? = null,
     val bytesDone: Long = 0L,
     val totalBytes: Long? = null,
+    val isExtracting: Boolean = false,
     val errorMessage: String? = null,
 )
 
@@ -123,14 +126,40 @@ private object OamOwnedDownloadRuntime {
     private val mutableState = MutableStateFlow(OamOwnedDownloadState())
     val state: StateFlow<OamOwnedDownloadState> = mutableState.asStateFlow()
 
-    fun initialize(plan: OamPersistedDownloadPlan?) {
+    fun initialize(
+        plan: OamPersistedDownloadPlan?,
+        resources: Resources,
+    ) {
         if (mutableState.value.status != OamOwnedDownloadStatus.IDLE || plan == null) return
-        mutableState.value = plan.toRuntimeState()
+        mutableState.value = plan.toRuntimeState(resources = resources)
     }
 
     fun publish(state: OamOwnedDownloadState) {
         mutableState.value = state
     }
+}
+
+/** Serializes progress and writer-lifecycle publication so stale progress cannot overwrite it. */
+internal class OamOwnedDownloadStatePublisher(
+    private val currentState: () -> OamOwnedDownloadState,
+    private val publish: (OamOwnedDownloadState) -> Unit,
+) {
+    @Synchronized
+    fun updateExtractionState(isExtracting: Boolean): OamOwnedDownloadState? {
+        val current = currentState()
+        if (current.isExtracting == isExtracting) return null
+        return current.copy(isExtracting = isExtracting).also(publish)
+    }
+
+    @Synchronized
+    fun publishProgress(
+        progressState: OamOwnedDownloadState,
+    ): OamOwnedDownloadState = progressState.copy(isExtracting = currentState().isExtracting).also(publish)
+
+    @Synchronized
+    fun update(
+        transform: (OamOwnedDownloadState) -> OamOwnedDownloadState,
+    ): OamOwnedDownloadState = transform(currentState()).also(publish)
 }
 
 class OamDownloadServiceClient(
@@ -142,7 +171,7 @@ class OamDownloadServiceClient(
     val state: StateFlow<OamOwnedDownloadState> = OamOwnedDownloadRuntime.state
 
     init {
-        OamOwnedDownloadRuntime.initialize(store.load())
+        OamOwnedDownloadRuntime.initialize(store.load(), resources = appContext.resources)
     }
 
     fun start(
@@ -152,7 +181,7 @@ class OamDownloadServiceClient(
         val areaIds = areas.map(OamDownloadArea::id).distinct()
         val plan = resumedOrNewDownloadPlan(store.load(), areaIds, selection)
         store.save(plan)
-        publish(plan.toRuntimeState())
+        publish(plan.toRuntimeState(resources = appContext.resources))
         OamDownloadForegroundService.startPersistedDownload(appContext)
     }
 
@@ -209,7 +238,7 @@ internal fun resumedOrNewDownloadPlan(
         )
     }
 
-private fun OamPersistedDownloadPlan.toRuntimeState(): OamOwnedDownloadState =
+private fun OamPersistedDownloadPlan.toRuntimeState(resources: Resources): OamOwnedDownloadState =
     OamOwnedDownloadState(
         status =
             when (status) {
@@ -221,5 +250,5 @@ private fun OamPersistedDownloadPlan.toRuntimeState(): OamOwnedDownloadState =
         areaCount = areaIds.size,
         completedAreaCount = nextAreaIndex,
         phase = if (status == OamPersistedDownloadStatus.PAUSED) "PAUSED" else "STARTING",
-        detail = "${areaIds.size} area(s)",
+        detail = resources.getQuantityString(R.plurals.download_runtime_area_count, areaIds.size, areaIds.size),
     )

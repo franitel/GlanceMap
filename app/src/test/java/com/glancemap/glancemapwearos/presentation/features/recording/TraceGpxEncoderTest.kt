@@ -1,5 +1,6 @@
 package com.glancemap.glancemapwearos.presentation.features.recording
 
+import com.glancemap.glancemapwearos.BuildConfig
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.buildRecordingDashboardSnapshot
 import org.junit.Assert.assertEquals
@@ -65,6 +66,98 @@ class TraceGpxEncoderTest {
         assertEquals(2, "<trkseg>".toRegex().findAll(xml).count())
         assertEquals(listOf(2, 1), recordedTraceSegments(points).map(List<RecordedTracePoint>::size))
         assertTrue(xml.contains("<gmap:segmentStartReason>GPS_GAP</gmap:segmentStartReason>"))
+        assertFalse(xml.contains("<gmap:gapDistanceMeters>"))
+        val withGapDistance =
+            encodeRecordedTraceAsGpx(
+                title = "Counted gap",
+                points = points.take(2) + points[2].copy(gapDistanceMeters = 123.456),
+            ).toString(Charsets.UTF_8)
+        assertTrue(withGapDistance.contains("<gmap:gapDistanceMeters>123.46</gmap:gapDistanceMeters>"))
+    }
+
+    @Test
+    fun summaryExplainsDeliveredFixesThatDidNotBecomePoints() {
+        val summary =
+            recordingSummary(SettingsRepository.RECORDING_SENSOR_SOURCE_WATCH_GPS).copy(
+                recordingLocationCallbackCount = 77,
+                recordingQualityRejectedFixCount = 0,
+                recordingQualityHeldFixCount = 5,
+                recordingMotionSuppressedFixCount = 7,
+                recordingCountersScope = "session",
+            )
+        val xml =
+            encodeRecordedTraceAsGpx(
+                title = "Fix accounting",
+                points = listOf(recordedPoint(latitude = 45.0, longitude = 6.0, timeMillis = 1_000L)),
+                summary = summary,
+            ).toString(Charsets.UTF_8)
+        val unknown =
+            encodeRecordedTraceAsGpx(
+                title = "Unknown counters",
+                points = listOf(recordedPoint(latitude = 45.0, longitude = 6.0, timeMillis = 1_000L)),
+                summary = recordingSummary(SettingsRepository.RECORDING_SENSOR_SOURCE_WATCH_GPS),
+            ).toString(Charsets.UTF_8)
+
+        assertSummaryExtension(xml, "recordingLocationCallbackCount", "77")
+        assertSummaryExtension(xml, "recordingQualityRejectedFixCount", "0")
+        assertSummaryExtension(xml, "recordingQualityHeldFixCount", "5")
+        assertSummaryExtension(xml, "recordingMotionSuppressedFixCount", "7")
+        assertFalse(unknown.contains("<gmap:recordingQualityHeldFixCount>"))
+        assertFalse(unknown.contains("<gmap:recordingMotionSuppressedFixCount>"))
+    }
+
+    @Test
+    fun autoPauseRestartAtCyclingSpeedStaysOneTrackButAManualPauseDoesNot() {
+        val stop = recordedPoint(latitude = 45.0, longitude = 6.0, timeMillis = 0L, accuracyMeters = 24.7f)
+        val northOf102m = 45.0 + 102.0 / 111_320.0
+        val restart =
+            recordedPoint(latitude = northOf102m, longitude = 6.0, timeMillis = 52_000L, accuracyMeters = 15f)
+                .copy(speedMps = 5.3f)
+        val autoResumed =
+            restart.copy(startsNewSegment = true, segmentStartReason = RecordingSegmentStartReason.AUTO_PAUSE)
+        val manualResumed =
+            restart.copy(startsNewSegment = true, segmentStartReason = RecordingSegmentStartReason.MANUAL_PAUSE)
+
+        assertEquals(1, recordedTraceSegments(listOf(stop, autoResumed)).size)
+        assertEquals(2, recordedTraceSegments(listOf(stop, manualResumed)).size)
+        // Without a reported speed an automatic pause keeps the 30–60 m limit.
+        assertEquals(2, recordedTraceSegments(listOf(stop, autoResumed.copy(speedMps = null))).size)
+    }
+
+    @Test
+    fun walkingAutoPauseRestartKeepsRoughlyTheExistingLimit() {
+        val stop = recordedPoint(latitude = 45.0, longitude = 6.0, timeMillis = 0L, accuracyMeters = 8f)
+
+        fun resumedAt(meters: Double) =
+            recordedPoint(
+                latitude = 45.0 + meters / 111_320.0,
+                longitude = 6.0,
+                timeMillis = 60_000L,
+                accuracyMeters = 8f,
+            ).copy(
+                speedMps = 1.3f,
+                startsNewSegment = true,
+                segmentStartReason = RecordingSegmentStartReason.AUTO_PAUSE,
+            )
+
+        // 1.3 m/s x 30 s x 1.35 + 16 m accuracy = about 68.7 m.
+        assertEquals(1, recordedTraceSegments(listOf(stop, resumedAt(65.0))).size)
+        assertEquals(2, recordedTraceSegments(listOf(stop, resumedAt(75.0))).size)
+    }
+
+    @Test
+    fun diagnosticsRawPositionIsWrittenBesideTheSmoothedPointOnlyWhenCaptured() {
+        val smoothed = recordedPoint(latitude = 45.0001, longitude = 6.0001, timeMillis = 1_000L)
+        val captured = smoothed.copy(rawLatLong = LatLong(45.00012345, 6.00009876))
+
+        val withRaw = encodeRecordedTraceAsGpx(title = "Raw", points = listOf(captured)).toString(Charsets.UTF_8)
+        val withoutRaw = encodeRecordedTraceAsGpx(title = "No raw", points = listOf(smoothed)).toString(Charsets.UTF_8)
+
+        assertTrue(withRaw.contains("""<trkpt lat="45.00010000" lon="6.00010000">"""))
+        assertTrue(withRaw.contains("<gmap:rawLatitude>45.00012345</gmap:rawLatitude>"))
+        assertTrue(withRaw.contains("<gmap:rawLongitude>6.00009876</gmap:rawLongitude>"))
+        assertFalse(withoutRaw.contains("gmap:rawLatitude"))
+        assertFalse(withoutRaw.contains("gmap:rawLongitude"))
     }
 
     @Test
@@ -131,7 +224,7 @@ class TraceGpxEncoderTest {
 
         val xml = bytes.toString(Charsets.UTF_8)
 
-        assertTrue(xml.contains("creator=\"GlanceMap\""))
+        assertTrue(xml.contains("creator=\"GlanceMap ${BuildConfig.VERSION_NAME}\""))
         assertTrue(xml.contains("xmlns:gmap=\"https://glancemap.app/gpx/extensions/1\""))
         assertTrue(xml.contains("lat=\"45.12345679\""))
         assertTrue(xml.contains("lon=\"6.98765432\""))
@@ -241,6 +334,26 @@ class TraceGpxEncoderTest {
             ),
         )
         assertFalse(blank.contains("<gmap:recordingDistanceSource>"))
+    }
+
+    @Test
+    fun sensorSummaryPreservesZeroCadenceAndHeartRateCoverage() {
+        val xml =
+            encodeRecordedTraceAsGpx(
+                title = "Sensor summary",
+                points = listOf(recordedPoint(latitude = 45.0, longitude = 6.0, timeMillis = 1_000L)),
+                summary =
+                    recordingSummary(SettingsRepository.RECORDING_SENSOR_SOURCE_WATCH_GPS).copy(
+                        averageCadenceSpm = 0,
+                        averageHeartRateBpm = 140,
+                        heartRateCoveredSeconds = 30.5,
+                    ),
+            ).toString(Charsets.UTF_8)
+
+        assertTrue(xml.contains("<gmap:averageCadenceSpm>0</gmap:averageCadenceSpm>"))
+        assertTrue(xml.contains("<gmap:averageHeartRateBpm>140</gmap:averageHeartRateBpm>"))
+        assertTrue(xml.contains("<gmap:heartRateCoveredSeconds>30.50</gmap:heartRateCoveredSeconds>"))
+        assertTrue(xml.contains("<gmap:heartRateAverageMethod>active_time_weighted_v1</gmap:heartRateAverageMethod>"))
     }
 
     @Test

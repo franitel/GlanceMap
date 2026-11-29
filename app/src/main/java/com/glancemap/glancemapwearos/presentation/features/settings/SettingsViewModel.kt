@@ -3,6 +3,7 @@ package com.glancemap.glancemapwearos.presentation.features.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.glancemap.glancemapwearos.data.repository.HeartRateAlertSettings
+import com.glancemap.glancemapwearos.data.repository.MapFocusControl
 import com.glancemap.glancemapwearos.data.repository.RecordingProgressVibrationSettings
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
 import kotlinx.coroutines.flow.SharingStarted
@@ -834,6 +835,15 @@ class SettingsViewModel(
             settingsRepository.setNavigationMarkerAnchorMode(mode)
         }
 
+    val terrain3dEnabled: StateFlow<Boolean> =
+        settingsRepository.terrain3dEnabled
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setTerrain3dEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setTerrain3dEnabled(enabled)
+        }
+
     val liveElevation: StateFlow<Boolean> =
         settingsRepository.liveElevation
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -980,7 +990,7 @@ class SettingsViewModel(
 
     val keepAppOpen: StateFlow<Boolean> =
         settingsRepository.keepAppOpen
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsRepository.DEFAULT_KEEP_APP_OPEN)
 
     fun setKeepAppOpen(enabled: Boolean) =
         viewModelScope.launch {
@@ -1332,6 +1342,50 @@ class SettingsViewModel(
     fun setBackButtonExitsNavigation(enabled: Boolean) =
         viewModelScope.launch {
             settingsRepository.setBackButtonExitsNavigation(enabled)
+        }
+
+    val mapFocusVisibleControls: StateFlow<Set<MapFocusControl>> =
+        settingsRepository.mapFocusVisibleControls
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val mapFocusAutoEnabled: StateFlow<Boolean> =
+        settingsRepository.mapFocusAutoEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setMapFocusAutoEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setMapFocusAutoEnabled(enabled)
+        }
+
+    val mapFocusAutoDelaySeconds: StateFlow<Int> =
+        settingsRepository.mapFocusAutoDelaySeconds.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            SettingsRepository.MAP_FOCUS_AUTO_DELAY_DEFAULT_SECONDS,
+        )
+
+    fun setMapFocusAutoDelaySeconds(seconds: Int) =
+        viewModelScope.launch {
+            settingsRepository.setMapFocusAutoDelaySeconds(seconds)
+        }
+
+    fun setMapFocusControlVisible(
+        control: MapFocusControl,
+        visible: Boolean,
+    ) = viewModelScope.launch {
+        settingsRepository.setMapFocusControlVisible(control, visible)
+    }
+
+    val backButtonClosesApp: StateFlow<Boolean> =
+        settingsRepository.backButtonClosesApp
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                SettingsRepository.DEFAULT_BACK_BUTTON_CLOSES_APP,
+            )
+
+    fun setBackButtonClosesApp(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setBackButtonClosesApp(enabled)
         }
 
     val poiIconSizePx: StateFlow<Int> =

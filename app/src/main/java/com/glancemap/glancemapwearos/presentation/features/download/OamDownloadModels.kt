@@ -1,5 +1,8 @@
 package com.glancemap.glancemapwearos.presentation.features.download
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.maps.DemSource
 import java.io.File
 import java.net.URI
@@ -20,14 +23,14 @@ data class OamDownloadArea(
 )
 
 enum class OamBundleChoice(
-    val label: String,
-    val secondaryLabel: String,
+    @StringRes val labelRes: Int,
+    @StringRes val secondaryLabelRes: Int,
     val includeMap: Boolean,
     val includePoi: Boolean,
 ) {
-    MAP_ONLY("Map only", "OAM map with contours", includeMap = true, includePoi = false),
-    POI_ONLY("POI only", "Mapsforge POI", includeMap = false, includePoi = true),
-    MAP_AND_POI("Map + POI", "Map and Mapsforge POI", includeMap = true, includePoi = true),
+    MAP_ONLY(R.string.gpx_map_only, R.string.gpx_oam_map_with_contours, includeMap = true, includePoi = false),
+    POI_ONLY(R.string.gpx_poi_only, R.string.download_mapsforge_poi, includeMap = false, includePoi = true),
+    MAP_AND_POI(R.string.gpx_map_poi, R.string.gpx_map_and_mapsforge_poi, includeMap = true, includePoi = true),
 }
 
 data class OamDownloadSelection(
@@ -49,14 +52,18 @@ data class OamDownloadSelection(
             else -> OamBundleChoice.MAP_AND_POI
         }
 
-    fun label(): String =
+    fun label(resources: Resources): String =
         listOfNotNull(
-            "Map".takeIf { includeMap },
-            "POI".takeIf { includePoi },
-            "Routing".takeIf { includeRouting },
-            "${demSource.shortLabel} elevation".takeIf { includeDem },
-            "Refuges.info".takeIf { includeRefugesInfo },
-        ).joinToString(" + ").ifBlank { "Nothing selected" }
+            resources.getString(R.string.download_map).takeIf { includeMap },
+            resources.getString(R.string.common_poi).takeIf { includePoi },
+            resources.getString(R.string.download_routing).takeIf { includeRouting },
+            resources
+                .getString(
+                    R.string.download_elevation,
+                    resources.getString(demSource.shortLabelRes),
+                ).takeIf { includeDem },
+            resources.getString(R.string.download_refuges_info).takeIf { includeRefugesInfo },
+        ).joinToString(" + ").ifBlank { resources.getString(R.string.download_nothing_selected) }
 }
 
 data class OamInstalledBundle(
@@ -84,11 +91,24 @@ data class OamRemoteFileMetadata(
 )
 
 enum class OamBundleUpdateStatus {
-    REPAIR_NEEDED,
     UPDATE_AVAILABLE,
     UP_TO_DATE,
     UNKNOWN,
 }
+
+internal fun resolveOamBundleUpdateStatus(
+    repairFileNames: List<String>,
+    changedFileNames: List<String>,
+    requestCount: Int,
+    unknownFileNames: List<String>,
+    checkedFileCount: Int,
+): OamBundleUpdateStatus =
+    when {
+        repairFileNames.isNotEmpty() || changedFileNames.isNotEmpty() -> OamBundleUpdateStatus.UPDATE_AVAILABLE
+        requestCount == 0 -> OamBundleUpdateStatus.UP_TO_DATE
+        unknownFileNames.isNotEmpty() || checkedFileCount == 0 -> OamBundleUpdateStatus.UNKNOWN
+        else -> OamBundleUpdateStatus.UP_TO_DATE
+    }
 
 data class OamBundleLocalHealth(
     val repairFileNames: List<String> = emptyList(),
@@ -119,9 +139,6 @@ data class OamBundleRefreshSummary(
     val updateAvailableCount: Int
         get() = checks.count { it.status == OamBundleUpdateStatus.UPDATE_AVAILABLE }
 
-    val repairNeededCount: Int
-        get() = checks.count { it.status == OamBundleUpdateStatus.REPAIR_NEEDED }
-
     val unknownCount: Int
         get() = checks.count { it.status == OamBundleUpdateStatus.UNKNOWN }
 
@@ -140,7 +157,6 @@ data class OamBundleRefreshSummary(
     fun checksToRefresh(currentSelection: OamDownloadSelection): List<OamBundleUpdateCheck> =
         checks.filter { check ->
             check.status == OamBundleUpdateStatus.UPDATE_AVAILABLE ||
-                check.status == OamBundleUpdateStatus.REPAIR_NEEDED ||
                 (check.status == OamBundleUpdateStatus.UP_TO_DATE && check.hasSelectedAdditions(currentSelection))
         }
 
@@ -149,8 +165,7 @@ data class OamBundleRefreshSummary(
 
     private fun checksToRefreshOrUpdates(currentSelection: OamDownloadSelection?): List<OamBundleUpdateCheck> =
         currentSelection?.let(::checksToRefresh) ?: checks.filter { check ->
-            check.status == OamBundleUpdateStatus.UPDATE_AVAILABLE ||
-                check.status == OamBundleUpdateStatus.REPAIR_NEEDED
+            check.status == OamBundleUpdateStatus.UPDATE_AVAILABLE
         }
 }
 
@@ -242,9 +257,9 @@ private fun formatCatalogBytes(bytes: Long): String {
 
 private fun Double.roundCatalogSize(): String =
     if (this >= 100.0) {
-        java.lang.String.format(java.util.Locale.US, "%.0f", this)
+        java.lang.String.format(java.util.Locale.getDefault(), "%.0f", this)
     } else {
-        java.lang.String.format(java.util.Locale.US, "%.1f", this)
+        java.lang.String.format(java.util.Locale.getDefault(), "%.1f", this)
     }
 
 private const val OAM_MAPS_BASE_URL = "https://ftp.gwdg.de/pub/misc/openstreetmap/openandromaps/mapsV5"

@@ -12,7 +12,13 @@ import com.glancemap.glancemapwearos.core.routing.routingSegmentPartFile
 import com.glancemap.glancemapwearos.core.routing.routingSegmentTargetFile
 import com.glancemap.glancemapwearos.core.routing.routingSegmentsDir
 import com.glancemap.glancemapwearos.data.repository.internal.AtomicStreamWriter
+import com.glancemap.glancemapwearos.data.repository.maps.theme.ThemePackageException
+import com.glancemap.shared.transfer.MapsforgeThemePackage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.mapsforge.map.reader.MapFile
 import java.io.File
 import java.io.IOException
@@ -55,7 +61,8 @@ internal class WatchFileOps(
             fileName.endsWith(".map", ignoreCase = true) ||
             fileName.endsWith(".poi", ignoreCase = true) ||
             isRoutingSegmentFileName(fileName) ||
-            isDemFileName(fileName)
+            isDemFileName(fileName) ||
+            MapsforgeThemePackage.isTransferName(fileName)
 
     suspend fun fileExistsOnWatch(fileName: String): Boolean =
         when {
@@ -64,6 +71,8 @@ internal class WatchFileOps(
             fileName.endsWith(".poi", ignoreCase = true) -> container.poiRepository.fileExists(fileName)
             isRoutingSegmentFileName(fileName) -> routingSegmentTargetFile(app.applicationContext, fileName).exists()
             isDemFileName(fileName) -> demTargetFileForName(fileName).exists()
+            // Packages are always atomically replaceable.
+            MapsforgeThemePackage.isTransferName(fileName) -> false
             else -> false
         }
 
@@ -71,11 +80,14 @@ internal class WatchFileOps(
 
     fun isReplaceableTransferFileName(fileName: String): Boolean = isReplaceable(fileName)
 
-    private fun isReplaceable(fileName: String): Boolean = isRoutingSegmentFileName(fileName)
+    private fun isReplaceable(fileName: String): Boolean =
+        isRoutingSegmentFileName(fileName) ||
+            MapsforgeThemePackage.isTransferName(fileName)
 
     suspend fun deleteLocalFile(fileName: String) {
         runCatching {
             when {
+                MapsforgeThemePackage.isTransferName(fileName) -> deleteThemeTransfer(fileName)
                 fileName.endsWith(".gpx", ignoreCase = true) -> container.gpxRepository.deleteGpxFile(fileName)
                 fileName.endsWith(".map", ignoreCase = true) -> {
                     val safeName = sanitizeFileName(fileName)
@@ -171,12 +183,27 @@ internal class WatchFileOps(
         expectedSize: Long?,
         resumeOffset: Long = 0L,
         keepPartialOnFailure: Boolean = false,
+        keepPartialOnCancel: Boolean = true,
         computeSha256: Boolean = true,
         diagnosticContext: String? = null,
+        expectedSha256: String? = null,
         onProgress: (Long) -> Unit,
     ): String? {
         try {
             return when {
+                MapsforgeThemePackage.isTransferName(fileName) ->
+                    saveThemeArchive(
+                        fileName,
+                        inputStream,
+                        expectedSize,
+                        resumeOffset,
+                        computeSha256,
+                        diagnosticContext,
+                        expectedSha256,
+                        keepPartialOnCancel,
+                        keepPartialOnFailure,
+                        onProgress,
+                    )
                 fileName.endsWith(".gpx", ignoreCase = true) -> {
                     val sha256 =
                         container.gpxRepository.saveGpxFileAtomic(
@@ -186,6 +213,9 @@ internal class WatchFileOps(
                             expectedSize = expectedSize,
                             resumeOffset = resumeOffset,
                             diagnosticContext = diagnosticContext,
+                            expectedSha256 = expectedSha256,
+                            keepPartialOnCancel = keepPartialOnCancel,
+                            keepPartialOnFailure = keepPartialOnFailure,
                         )
                     container.syncManager.requestGpxSync()
                     sha256
@@ -201,6 +231,9 @@ internal class WatchFileOps(
                             resumeOffset = resumeOffset,
                             computeSha256 = computeSha256,
                             diagnosticContext = diagnosticContext,
+                            expectedSha256 = expectedSha256,
+                            keepPartialOnCancel = keepPartialOnCancel,
+                            keepPartialOnFailure = keepPartialOnFailure,
                         )
                     container.syncManager.requestMapSync()
                     sha256
@@ -215,6 +248,9 @@ internal class WatchFileOps(
                             expectedSize = expectedSize,
                             resumeOffset = resumeOffset,
                             diagnosticContext = diagnosticContext,
+                            expectedSha256 = expectedSha256,
+                            keepPartialOnCancel = keepPartialOnCancel,
+                            keepPartialOnFailure = keepPartialOnFailure,
                         )
                     container.syncManager.requestPoiSync()
                     sha256
@@ -228,11 +264,12 @@ internal class WatchFileOps(
                             progressStepBytes = 8L * 1024 * 1024,
                             fsync = true,
                             failIfExists = false,
-                            expectedSize = expectedSize?.takeIf { it > 0L },
-                            requireExactSize = expectedSize != null && expectedSize > 0L,
+                            expectedSize = expectedSize?.takeIf { it >= 0L },
+                            requireExactSize = expectedSize != null && expectedSize >= 0L,
+                            expectedSha256 = expectedSha256,
                             resumeOffset = resumeOffset.coerceAtLeast(0L),
-                            keepPartialOnCancel = true,
-                            keepPartialOnFailure = true,
+                            keepPartialOnCancel = keepPartialOnCancel,
+                            keepPartialOnFailure = keepPartialOnFailure,
                             computeSha256 = computeSha256,
                             diagnosticContext = diagnosticContext,
                         )
@@ -256,11 +293,12 @@ internal class WatchFileOps(
                             progressStepBytes = 8L * 1024 * 1024,
                             fsync = true,
                             failIfExists = false,
-                            expectedSize = expectedSize?.takeIf { it > 0L },
-                            requireExactSize = expectedSize != null && expectedSize > 0L,
+                            expectedSize = expectedSize?.takeIf { it >= 0L },
+                            requireExactSize = expectedSize != null && expectedSize >= 0L,
+                            expectedSha256 = expectedSha256,
                             resumeOffset = resumeOffset.coerceAtLeast(0L),
-                            keepPartialOnCancel = true,
-                            keepPartialOnFailure = true,
+                            keepPartialOnCancel = keepPartialOnCancel,
+                            keepPartialOnFailure = keepPartialOnFailure,
                             computeSha256 = computeSha256,
                             diagnosticContext = diagnosticContext,
                         )
@@ -281,7 +319,7 @@ internal class WatchFileOps(
                 else -> throw IllegalArgumentException("Unsupported file type: $fileName")
             }
         } catch (ce: CancellationException) {
-            // Keep hidden ".part" for resume support.
+            if (!keepPartialOnCancel) deletePartial(fileName)
             throw ce
         } catch (ioe: IOException) {
             if (keepPartialOnFailure) {
@@ -289,13 +327,68 @@ internal class WatchFileOps(
                 throw ioe
             }
             Log.e("WatchFileOps", "IO error saving file. Cleaning up partial: $fileName", ioe)
-            deleteLocalFile(fileName)
+            deletePartial(fileName)
             throw ioe
         } catch (e: Exception) {
             Log.e("WatchFileOps", "Error saving file. Cleaning up partial: $fileName", e)
-            deleteLocalFile(fileName)
+            deletePartial(fileName)
             throw e
         }
+    }
+
+    suspend fun finishReceivedFile(fileName: String) {
+        if (!MapsforgeThemePackage.isTransferName(fileName)) return
+        withContext(Dispatchers.IO) {
+            val jobContext = currentCoroutineContext()
+            container.externalThemeStore.finishTransfer(sanitizeFileName(fileName)) { jobContext.ensureActive() }
+        }
+    }
+
+    // Mirrors the existing resumable transfer storage arguments.
+    @Suppress("LongParameterList")
+    private suspend fun saveThemeArchive(
+        fileName: String,
+        input: InputStream,
+        expectedSize: Long?,
+        resumeOffset: Long,
+        computeSha256: Boolean,
+        diagnosticContext: String?,
+        expectedSha256: String?,
+        keepPartialOnCancel: Boolean,
+        keepPartialOnFailure: Boolean,
+        onProgress: (Long) -> Unit,
+    ): String? {
+        if ((expectedSize ?: 0L) > MapsforgeThemePackage.MAX_ARCHIVE_BYTES ||
+            resumeOffset > MapsforgeThemePackage.MAX_ARCHIVE_BYTES
+        ) {
+            throw ThemePackageException("Theme package is too large")
+        }
+        val result =
+            AtomicStreamWriter.writeAtomic(
+                dir = container.externalThemeStore.transferDirectory,
+                fileName = sanitizeFileName(fileName),
+                inputStream = MapsforgeThemePackage.boundedArchiveStream(input, resumeOffset),
+                onProgress = onProgress,
+                options =
+                    AtomicStreamWriter.Options(
+                        expectedSize = expectedSize?.takeIf { it >= 0L },
+                        requireExactSize = expectedSize != null && expectedSize >= 0L,
+                        expectedSha256 = expectedSha256,
+                        resumeOffset = resumeOffset,
+                        keepPartialOnCancel = keepPartialOnCancel,
+                        // Preserve theme-package resume behavior for existing callers; channel
+                        // transfers explicitly disable both partial-retention flags.
+                        keepPartialOnFailure = keepPartialOnFailure || keepPartialOnCancel,
+                        computeSha256 = computeSha256,
+                        diagnosticContext = diagnosticContext,
+                    ),
+            )
+        return result.sha256
+    }
+
+    private fun deleteThemeTransfer(fileName: String) {
+        targetFileForName(fileName)?.delete()
+        partFileForName(fileName)?.delete()
     }
 
     fun getPartialSize(fileName: String): Long {
@@ -365,6 +458,7 @@ internal class WatchFileOps(
     suspend fun deleteByName(fileName: String) {
         val safeName = sanitizeFileName(fileName)
         when {
+            MapsforgeThemePackage.isTransferName(safeName) -> deleteThemeTransfer(safeName)
             safeName.endsWith(".gpx", ignoreCase = true) -> {
                 val dir = WatchStorageDirs.gpxDir(app)
                 container.gpxRepository.deleteGpxFile(File(dir, safeName).absolutePath)
@@ -439,6 +533,10 @@ internal class WatchFileOps(
 
     private fun targetFileForName(fileName: String): File? =
         when {
+            MapsforgeThemePackage.isTransferName(
+                fileName,
+            ) -> File(container.externalThemeStore.transferDirectory, sanitizeFileName(fileName))
+            // Fork: unified external storage (keep existing maps/GPX discoverable).
             fileName.endsWith(".gpx", ignoreCase = true) -> WatchStorageDirs.gpxFile(app, fileName)
             fileName.endsWith(".map", ignoreCase = true) -> WatchStorageDirs.mapFile(app, fileName)
             fileName.endsWith(".poi", ignoreCase = true) -> WatchStorageDirs.poiFile(app, fileName)
@@ -449,6 +547,9 @@ internal class WatchFileOps(
 
     private fun partFileForName(fileName: String): File? =
         when {
+            MapsforgeThemePackage.isTransferName(
+                fileName,
+            ) -> File(container.externalThemeStore.transferDirectory, ".${sanitizeFileName(fileName)}.part")
             fileName.endsWith(".gpx", ignoreCase = true) -> {
                 File(WatchStorageDirs.gpxDir(app), ".$fileName.part")
             }
