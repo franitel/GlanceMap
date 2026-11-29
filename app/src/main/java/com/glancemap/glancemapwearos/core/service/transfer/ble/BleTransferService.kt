@@ -31,8 +31,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -57,7 +55,6 @@ import java.util.UUID
  *  {"cmd":"stop"}                            -> {"cmd":"bye"} + stops service
  */
 class BleTransferService : Service() {
-
     companion object {
         private const val TAG = "BleTransfer"
 
@@ -89,8 +86,8 @@ class BleTransferService : Service() {
         const val CHUNK_MAX = 500
 
         /** Frame type markers for DATA channel. */
-        const val CHUNK_DATA = 0x01         // Binary data chunk: [0x01][seq:2B BE][payload]
-        const val CHUNK_EXPORT = 0x02       // Export chunk from watch: [0x02][seq:2B BE][payload]
+        const val CHUNK_DATA = 0x01 // Binary data chunk: [0x01][seq:2B BE][payload]
+        const val CHUNK_EXPORT = 0x02 // Export chunk from watch: [0x02][seq:2B BE][payload]
 
         private const val PROGRESS_EVERY_CHUNKS = 64
         private const val NOTIFICATION_ID = 42
@@ -137,7 +134,11 @@ class BleTransferService : Service() {
         worker = Handler(thread.looper)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int,
+    ): Int {
         if (intent != null && ACTION_STOP == intent.action) {
             shutdown()
             return START_NOT_STICKY
@@ -195,7 +196,8 @@ class BleTransferService : Service() {
     }
 
     private fun buildNotification(text: String): Notification =
-        Notification.Builder(this, CHANNEL_ID)
+        Notification
+            .Builder(this, CHANNEL_ID)
             .setContentTitle("GlanceMap BLE")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
@@ -376,14 +378,16 @@ class BleTransferService : Service() {
         advertiser = adv
 
         val settings =
-            AdvertiseSettings.Builder()
+            AdvertiseSettings
+                .Builder()
                 .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
                 .setConnectable(true)
                 .setTimeout(0)
                 .build()
 
         val data =
-            AdvertiseData.Builder()
+            AdvertiseData
+                .Builder()
                 .setIncludeDeviceName(false)
                 .setIncludeTxPowerLevel(false)
                 .build()
@@ -441,7 +445,12 @@ class BleTransferService : Service() {
     }
 
     private fun handleUploadStart(obj: JSONObject) {
-        val rawName = obj.optString("filename", "").substringAfterLast('/').substringAfterLast('\\').trim()
+        val rawName =
+            obj
+                .optString("filename", "")
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .trim()
         if (!rawName.endsWith(".gpx", ignoreCase = true) || rawName.length > 200) {
             sendJson(JSONObject().put("cmd", "error").put("msg", "bad_filename"))
             return
@@ -455,10 +464,11 @@ class BleTransferService : Service() {
         val partFile = File(gpxDir, ".$rawName.part")
         partFile.delete()
 
-        val out = runCatching { FileOutputStream(partFile) }.getOrElse {
-            sendJson(JSONObject().put("cmd", "error").put("msg", "cannot_open"))
-            return
-        }
+        val out =
+            runCatching { FileOutputStream(partFile) }.getOrElse {
+                sendJson(JSONObject().put("cmd", "error").put("msg", "cannot_open"))
+                return
+            }
 
         uploadPartFile = partFile
         uploadOut = out
@@ -503,14 +513,16 @@ class BleTransferService : Service() {
 
             // Send progress every N chunks.
             if (chunkCounter % PROGRESS_EVERY_CHUNKS == 0) {
-                sendJson(JSONObject()
-                    .put("cmd", "progress")
-                    .put("received", uploadReceived)
-                    .put("total", uploadExpectedSize)
-                    .put("seq", seq))
+                sendJson(
+                    JSONObject()
+                        .put("cmd", "progress")
+                        .put("received", uploadReceived)
+                        .put("total", uploadExpectedSize)
+                        .put("seq", seq),
+                )
             }
 
-            Log.d(TAG, "Chunk $seq recibido (${payload.size}B, total=${uploadReceived}/${uploadExpectedSize})")
+            Log.d(TAG, "Chunk $seq recibido (${payload.size}B, total=$uploadReceived/$uploadExpectedSize)")
 
             // Write to file.
             val out = uploadOut ?: return@post
@@ -541,7 +553,7 @@ class BleTransferService : Service() {
         }
 
         // Flush and close.
-        val out = uploadOut  // Capture before flush/close
+        val out = uploadOut // Capture before flush/close
         runCatching { out?.flush() }.onFailure {
             Log.e(TAG, "Flush failed: ${it.message}")
             partFile.delete()
@@ -557,11 +569,13 @@ class BleTransferService : Service() {
 
         if (expected > 0L && diskSize != expected) {
             partFile.delete()
-            sendJson(JSONObject()
-                .put("cmd", "error")
-                .put("msg", "size_mismatch disk=$diskSize expected=$expected counter=$uploadReceived")
-                .put("expected", expected)
-                .put("received", uploadReceived))
+            sendJson(
+                JSONObject()
+                    .put("cmd", "error")
+                    .put("msg", "size_mismatch disk=$diskSize expected=$expected counter=$uploadReceived")
+                    .put("expected", expected)
+                    .put("received", uploadReceived),
+            )
             return
         }
 
@@ -569,11 +583,13 @@ class BleTransferService : Service() {
         val actualSha = sha256Of(partFile).also { Log.d(TAG, "SHA256: $it diskSize=$diskSize") }
         if (expectedSha != null && expectedSha != actualSha) {
             partFile.delete()
-            sendJson(JSONObject()
-                .put("cmd", "error")
-                .put("msg", "checksum_mismatch")
-                .put("expected", expectedSha)
-                .put("actual", actualSha))
+            sendJson(
+                JSONObject()
+                    .put("cmd", "error")
+                    .put("msg", "checksum_mismatch")
+                    .put("expected", expectedSha)
+                    .put("actual", actualSha),
+            )
             return
         }
 
@@ -586,10 +602,12 @@ class BleTransferService : Service() {
         }
 
         Log.i(TAG, "Upload completo: $name (${finalFile.length()}B) sha256=$actualSha")
-        sendJson(JSONObject()
-            .put("cmd", "complete_ok")
-            .put("filename", name)
-            .put("sha256", actualSha))
+        sendJson(
+            JSONObject()
+                .put("cmd", "complete_ok")
+                .put("filename", name)
+                .put("sha256", actualSha),
+        )
     }
 
     private fun handleExportStart(obj: JSONObject) {
@@ -598,7 +616,8 @@ class BleTransferService : Service() {
             return
         }
         val rawName =
-            obj.optString("filename", "")
+            obj
+                .optString("filename", "")
                 .substringAfterLast('/')
                 .substringAfterLast('\\')
                 .trim()
@@ -690,7 +709,8 @@ class BleTransferService : Service() {
             if (!gpxDir.exists()) {
                 emptyList()
             } else {
-                gpxDir.listFiles { f -> f.isFile && f.name.endsWith(".gpx", ignoreCase = true) }
+                gpxDir
+                    .listFiles { f -> f.isFile && f.name.endsWith(".gpx", ignoreCase = true) }
                     ?.map { it.name }
                     ?.sorted()
                     .orEmpty()

@@ -2,7 +2,6 @@ package com.glancemap.glancemapwearos.core.service.location.model
 
 import android.location.Location
 import com.glancemap.glancemapwearos.core.service.location.policy.LocationSourceMode
-import kotlin.math.abs
 
 /**
  * Quality assessment for a location fix used in recording decisions.
@@ -36,41 +35,44 @@ internal data class RecordedLocationQuality(
             }
 
             // Calculate fix age from elapsed realtime or wall clock time
-            val ageMs = if (location.elapsedRealtimeNanos > 0L) {
-                val fixElapsedMs = location.elapsedRealtimeNanos / 1_000_000L
-                if (fixElapsedMs > nowElapsedMs + 2_000L) {
-                    Long.MAX_VALUE // Future timestamp, treat as stale
+            val ageMs =
+                if (location.elapsedRealtimeNanos > 0L) {
+                    val fixElapsedMs = location.elapsedRealtimeNanos / 1_000_000L
+                    if (fixElapsedMs > nowElapsedMs + 2_000L) {
+                        Long.MAX_VALUE // Future timestamp, treat as stale
+                    } else {
+                        (nowElapsedMs - fixElapsedMs).coerceAtLeast(0L)
+                    }
                 } else {
-                    (nowElapsedMs - fixElapsedMs).coerceAtLeast(0L)
+                    val nowWallClockMs = System.currentTimeMillis()
+                    if (location.time > nowWallClockMs + 2_000L) {
+                        Long.MAX_VALUE // Future timestamp, treat as stale
+                    } else {
+                        (nowWallClockMs - location.time).coerceAtLeast(0L)
+                    }
                 }
-            } else {
-                val nowWallClockMs = System.currentTimeMillis()
-                if (location.time > nowWallClockMs + 2_000L) {
-                    Long.MAX_VALUE // Future timestamp, treat as stale
-                } else {
-                    (nowWallClockMs - location.time).coerceAtLeast(0L)
-                }
-            }
 
             val fixAgeMs = ageMs.takeIf { it != Long.MAX_VALUE } ?: Long.MAX_VALUE
 
             // Determine source mode from the string or default to AUTO_FUSED
-            val determinedSourceMode = when (sourceMode) {
-                "watch_gps" -> LocationSourceMode.WATCH_GPS
-                "auto_fused" -> LocationSourceMode.AUTO_FUSED
-                "passive_external" -> LocationSourceMode.PASSIVE_EXTERNAL
-                else -> null
-            }
+            val determinedSourceMode =
+                when (sourceMode) {
+                    "watch_gps" -> LocationSourceMode.WATCH_GPS
+                    "auto_fused" -> LocationSourceMode.AUTO_FUSED
+                    "passive_external" -> LocationSourceMode.PASSIVE_EXTERNAL
+                    else -> null
+                }
 
             // Evaluate accuracy based on source mode
             val accuracyM = location.accuracy?.takeIf { it.isFinite() } ?: Float.POSITIVE_INFINITY
             val watchGpsDegradedMaxAccuracy = 125f // Known watch GPS floor accuracy
 
             // Check if accuracy is within acceptable limits
-            val isHighQuality = when (determinedSourceMode) {
-                LocationSourceMode.WATCH_GPS -> accuracyM <= watchGpsDegradedMaxAccuracy
-                else -> accuracyM <= HIGH_QUALITY_ACCURACY_M
-            }
+            val isHighQuality =
+                when (determinedSourceMode) {
+                    LocationSourceMode.WATCH_GPS -> accuracyM <= watchGpsDegradedMaxAccuracy
+                    else -> accuracyM <= HIGH_QUALITY_ACCURACY_M
+                }
 
             // Evaluate speed accuracy
             var speedAccuracyMps: Float? = null
@@ -91,6 +93,4 @@ internal data class RecordedLocationQuality(
 internal fun Location.recordingLocationQuality(
     sourceMode: String?,
     nowElapsedMillis: Long,
-): RecordedLocationQuality {
-    return RecordedLocationQuality.evaluate(this, sourceMode, nowElapsedMillis)
-}
+): RecordedLocationQuality = RecordedLocationQuality.evaluate(this, sourceMode, nowElapsedMillis)

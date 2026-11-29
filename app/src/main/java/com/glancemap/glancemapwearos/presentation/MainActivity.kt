@@ -56,7 +56,6 @@ import com.glancemap.glancemapwearos.presentation.features.home.MainScreen
 import com.glancemap.glancemapwearos.presentation.features.maps.MapsScreen
 import com.glancemap.glancemapwearos.presentation.features.maps.terrain3d.RunWatchWorldWind
 import com.glancemap.glancemapwearos.presentation.features.maps.terrain3d.WatchWorldWindRuntime
-import com.glancemap.glancemapwearos.presentation.features.navigate.AmbientScreen
 import com.glancemap.glancemapwearos.presentation.features.navigate.NavigateScreen
 import com.glancemap.glancemapwearos.presentation.features.navigate.UI_RECORDING_START_REACQUIRE_SOURCE
 import com.glancemap.glancemapwearos.presentation.features.poi.PoiScreen
@@ -125,8 +124,10 @@ class MainActivity : ComponentActivity() {
     // is expanded, its own Compose BackHandler already collapses it to the map, so this only
     // needs to expand when the dashboard is collapsed.
     private val recordingBottomKeyExpandToken = mutableLongStateOf(0L)
+
     @Volatile
     private var bottomKeyToggleRecordingActive = false
+
     @Volatile
     private var bottomKeyToggleOnNavigateScreen = true
 
@@ -1363,7 +1364,10 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    override fun onKeyDown(
+        keyCode: Int,
+        event: KeyEvent?,
+    ): Boolean {
         // The Samsung bottom button emits KEYCODE_BACK, which is handled by a Compose
         // BackHandler inside the recording dashboard (BACK collapse/expand toggle) and by the
         // OnBackPressedDispatcher, not by onKeyDown. Here we cover non-BACK hardware stem

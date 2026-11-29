@@ -1,6 +1,7 @@
 package com.glancemap.glancemapwearos.presentation.features.ble
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,13 +26,9 @@ import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import com.glancemap.glancemapwearos.core.service.transfer.ble.BleTransferService
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.withContext
-import android.app.ActivityManager
 
 @Composable
 fun BluetoothTransferScreen(onOpenGeneralSettings: () -> Unit) {
@@ -120,6 +118,7 @@ private fun startService(context: android.content.Context) {
 
 private fun isServiceRunning(context: android.content.Context): Boolean {
     val manager = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as ActivityManager
-    return manager.getRunningServices(Int.MAX_VALUE)
+    return manager
+        .getRunningServices(Int.MAX_VALUE)
         .any { it.service.className == BleTransferService::class.java.name }
 }

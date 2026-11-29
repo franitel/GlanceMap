@@ -1,8 +1,8 @@
 package com.glancemap.glancemapwearos.data.repository
 
 import android.content.Context
-import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import com.glancemap.glancemapwearos.R
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import com.glancemap.glancemapwearos.data.repository.internal.AtomicStreamWriter
 import com.glancemap.glancemapwearos.data.repository.maps.theme.MapThemePreferences
 import kotlinx.coroutines.Dispatchers

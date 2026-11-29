@@ -70,7 +70,10 @@ internal class HeartRateAlertTracker(
 /**
  * Buzzes the watch with a high (3 pulses) or low (2 pulses) heartbeat-pattern vibration.
  */
-internal fun vibrateHeartRateAlert(context: Context?, kind: HeartRateAlertKind): Boolean {
+internal fun vibrateHeartRateAlert(
+    context: Context?,
+    kind: HeartRateAlertKind,
+): Boolean {
     val vibrator = context?.heartRateAlertVibrator() ?: return false
     if (!vibrator.hasVibrator()) return false
     val waveform =

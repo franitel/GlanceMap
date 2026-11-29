@@ -512,7 +512,6 @@ fun NavigateScreen(
             onEnter = navigateViewModel::onRecenterRequested,
         )
 
-
         var pendingPoiFocusTarget by remember { mutableStateOf<PoiNavigateTarget?>(null) }
 
         val mapView = mapHolder.mapView

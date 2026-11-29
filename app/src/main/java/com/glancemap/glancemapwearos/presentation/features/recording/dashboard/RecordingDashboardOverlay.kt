@@ -36,10 +36,10 @@ import com.glancemap.glancemapwearos.data.repository.normalizeRecordingDashboard
 import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingViewModel
 import com.glancemap.glancemapwearos.presentation.features.settings.OptionPickerDialog
 import com.glancemap.glancemapwearos.presentation.ui.WearActionButtonRole
-import com.glancemap.glancemapwearos.presentation.ui.WristRaiseWakeEffect
 import com.glancemap.glancemapwearos.presentation.ui.WearActionDialog
 import com.glancemap.glancemapwearos.presentation.ui.WearActionDialogButton
 import com.glancemap.glancemapwearos.presentation.ui.WearScreenSize
+import com.glancemap.glancemapwearos.presentation.ui.WristRaiseWakeEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 

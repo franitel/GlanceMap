@@ -1590,15 +1590,14 @@ class LocationService : Service() {
                             notification,
                             ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
                         )
-                    }
-                        .onFailure { error ->
-                            DebugTelemetry.log(
-                                TELEMETRY_TAG,
-                                "startForegroundFailed mode=location_foreground " +
-                                    "error=${error.javaClass.simpleName} " +
-                                    "message=${error.localizedMessage?.sanitizeTelemetryValue() ?: "na"}",
-                            )
-                        }.isSuccess
+                    }.onFailure { error ->
+                        DebugTelemetry.log(
+                            TELEMETRY_TAG,
+                            "startForegroundFailed mode=location_foreground " +
+                                "error=${error.javaClass.simpleName} " +
+                                "message=${error.localizedMessage?.sanitizeTelemetryValue() ?: "na"}",
+                        )
+                    }.isSuccess
                 if (!foregroundStarted) {
                     notificationFactory.show(NOTIFICATION_ID, notification)
                     keepAliveNotificationMode = KeepAliveNotificationMode.PINNED_NOTIFICATION

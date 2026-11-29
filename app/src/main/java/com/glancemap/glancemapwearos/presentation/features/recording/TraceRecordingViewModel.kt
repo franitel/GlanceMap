@@ -18,8 +18,6 @@ import com.glancemap.glancemapwearos.core.service.location.policy.LocationSource
 import com.glancemap.glancemapwearos.data.repository.GpxRepositoryImpl
 import com.glancemap.glancemapwearos.data.repository.RecordingProgressVibrationSettings
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
-import com.glancemap.glancemapwearos.data.repository.heartRateAlertHighBpmOptions
-import com.glancemap.glancemapwearos.data.repository.heartRateAlertLowBpmOptions
 import com.glancemap.glancemapwearos.presentation.SyncManager
 import com.glancemap.glancemapwearos.presentation.features.gpx.parseGpxData
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingDashboardSnapshot
@@ -286,7 +284,9 @@ class TraceRecordingViewModel(
 
     private var heartRateSensorEventCount = 0
     private val heartRateAlertTracker = HeartRateAlertTracker()
-    private var heartRateAlertSettings = com.glancemap.glancemapwearos.data.repository.HeartRateAlertSettings()
+    private var heartRateAlertSettings =
+        com.glancemap.glancemapwearos.data.repository
+            .HeartRateAlertSettings()
     private var stepSensorEventCount = 0
     private var cadenceSensorEventCount = 0
     private var pressureSensorEventCount = 0
