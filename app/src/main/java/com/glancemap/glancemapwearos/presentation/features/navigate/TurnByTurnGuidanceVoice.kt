@@ -5,7 +5,6 @@ import android.content.res.Resources
 import android.media.AudioAttributes
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.speech.tts.Voice
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -120,21 +119,22 @@ internal fun TurnByTurnGuidanceVoiceEffect(
             ttsLifecycle.runIfActive {
                 val locale = voiceLocale
                 val languageResult = tts.setLanguage(locale)
-                val selectedVoice = selectBestLocalTtsVoice(tts.voices, locale)
-                val voiceResult = selectedVoice?.let { tts.setVoice(it) }
+                // Do not call setVoice(): the system default voice selected in
+                // Text-to-speech settings is authoritative. Forcing a local voice
+                // here can make English text sound French when no matching voice
+                // is exposed by the engine.
                 val speechRateResult = tts.setSpeechRate(TTS_SPEECH_RATE)
-                val activeVoice = tts.voice ?: selectedVoice
+                val activeVoice = tts.voice
                 DebugTelemetry.log(
                     "TurnByTurn",
-                    "voice=config languageResult=$languageResult voiceResult=${voiceResult ?: "na"} " +
+                    "voice=config languageResult=$languageResult " +
                         "speechRate=$TTS_SPEECH_RATE speechRateResult=$speechRateResult " +
                         "locale=${locale.toLanguageTag()} " +
-                        "engine=${tts.defaultEngine ?: "na"} selectedVoice=${activeVoice?.name ?: "na"} " +
+                        "engine=${tts.defaultEngine ?: "na"} activeVoice=${activeVoice?.name ?: "na"} " +
                         "voiceLocale=${activeVoice?.locale?.toLanguageTag() ?: "na"} " +
                         "quality=${activeVoice?.quality ?: "na"} latency=${activeVoice?.latency ?: "na"} " +
                         "network=${activeVoice?.isNetworkConnectionRequired ?: "na"} " +
-                        "availableVoices=${tts.voices?.size ?: 0} " +
-                        "localLocaleVoices=${tts.voices.localVoiceCount(locale)}",
+                        "availableVoices=${tts.voices?.size ?: 0}",
                 )
             }
         }
@@ -327,54 +327,6 @@ internal fun TurnByTurnGuidanceVoiceEffect(
         }
     }
 }
-
-private fun selectBestLocalTtsVoice(
-    voices: Set<Voice>?,
-    locale: Locale,
-): Voice? {
-    val availableVoices = voices.orEmpty()
-    if (availableVoices.isEmpty()) return null
-    return availableVoices
-        .asSequence()
-        .filterNot { it.isNetworkConnectionRequired }
-        .filter { it.locale?.language == locale.language }
-        .sortedWith(
-            compareByDescending<Voice> { voiceLocaleScore(it.locale, locale) }
-                .thenByDescending { it.quality }
-                .thenBy { it.latency }
-                .thenBy { it.name },
-        ).firstOrNull()
-        ?: availableVoices
-            .asSequence()
-            .filterNot { it.isNetworkConnectionRequired }
-            .sortedWith(
-                compareByDescending<Voice> { it.quality }
-                    .thenBy { it.latency }
-                    .thenBy { it.name },
-            ).firstOrNull()
-}
-
-private fun Set<Voice>?.localVoiceCount(locale: Locale): Int =
-    this
-        .orEmpty()
-        .count { voice ->
-            !voice.isNetworkConnectionRequired &&
-                voice.locale?.language == locale.language
-        }
-
-private fun voiceLocaleScore(
-    voiceLocale: Locale?,
-    targetLocale: Locale,
-): Int =
-    when {
-        voiceLocale == null -> 0
-        voiceLocale == targetLocale -> 3
-        voiceLocale.language == targetLocale.language &&
-            voiceLocale.country.isNotBlank() &&
-            voiceLocale.country == targetLocale.country -> 2
-        voiceLocale.language == targetLocale.language -> 1
-        else -> 0
-    }
 
 internal fun shouldSpeakContinueStraightPrompt(state: TurnByTurnGuidanceState): Boolean {
     if (!state.active || state.mode != GuidanceMode.FOLLOW_ROUTE || state.offRoute) return false
