@@ -21,6 +21,8 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.text.SimpleDateFormat
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -62,6 +64,9 @@ internal data class ArkluzLocationUpdate(
     val pause: Boolean = false,
     val resume: Boolean = false,
     val dateId: String? = null,
+    val locationDiagnostics: LiveTrackingLocationDiagnostics? = null,
+    val isCatchUp: Boolean = false,
+    val pointId: String? = null,
 ) {
     fun asStoredGpsPoint(): ArkluzLocationUpdate =
         copy(
@@ -70,7 +75,10 @@ internal data class ArkluzLocationUpdate(
             pause = false,
             resume = false,
             dateId = null,
+            isCatchUp = false,
         )
+
+    fun asCatchUpPoint(): ArkluzLocationUpdate = asStoredGpsPoint().copy(isCatchUp = true)
 }
 
 internal data class ArkluzRecordedGpxDownload(
@@ -97,13 +105,19 @@ enum class ArkluzTrackingEndpoint(
 
     companion object {
         val defaultUrl: String = BuildConfig.ARKLUZ_TRACKING_URL.ifBlank { PRODUCTION.url }
-        val defaultEndpoint: ArkluzTrackingEndpoint =
-            entries.firstOrNull { it.url == defaultUrl } ?: PRODUCTION
+
+        fun fromPersistedName(name: String?) = entries.firstOrNull { it.name == name } ?: PRODUCTION
+
+        internal fun resolveUrl(
+            activeSessionUrl: String?,
+            selectedEndpoint: ArkluzTrackingEndpoint,
+        ): String = activeSessionUrl?.trim()?.takeIf(String::isNotBlank) ?: selectedEndpoint.url
     }
 }
 
 internal class ArkluzLiveTrackingClient(
     private val context: Context,
+    private val gsmSignalPercentProvider: () -> Int = { UNKNOWN_GSM_SIGNAL_PERCENT },
 ) {
     private val appContext = context.applicationContext
     private val httpClient =
@@ -112,6 +126,7 @@ internal class ArkluzLiveTrackingClient(
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
+            .eventListenerFactory { LiveTrackingHttpTimingListener() }
             .build()
 
     suspend fun uploadPlannedRoute(settings: LiveTrackingSettings): ArkluzServerResult {
@@ -368,6 +383,7 @@ internal class ArkluzLiveTrackingClient(
         pause: Boolean = false,
         resume: Boolean = false,
         dateId: String? = null,
+        locationDiagnostics: LiveTrackingLocationDiagnostics? = null,
     ): ArkluzLocationUpdate =
         ArkluzLocationUpdate(
             trackingUrl = settings.trackingUrl.trim().ifBlank { ArkluzTrackingEndpoint.defaultUrl },
@@ -390,10 +406,15 @@ internal class ArkluzLiveTrackingClient(
             pause = pause,
             resume = resume,
             dateId = dateId,
+            locationDiagnostics = locationDiagnostics,
         )
 
-    suspend fun sendLocationUpdate(update: ArkluzLocationUpdate): ArkluzServerResult =
+    suspend fun sendLocationUpdate(
+        update: ArkluzLocationUpdate,
+        canSend: () -> Boolean = { true },
+    ): ArkluzServerResult =
         withContext(Dispatchers.IO) {
+            if (!canSend()) throw LiveTrackingSendDeferredException()
             execute(
                 Request
                     .Builder()
@@ -401,6 +422,7 @@ internal class ArkluzLiveTrackingClient(
                     .get()
                     .build(),
                 diagnosticRequest = update.toDiagnosticRequest(),
+                responseParser = String::toArkluzTrackingResult,
             )
         }
 
@@ -410,28 +432,35 @@ internal class ArkluzLiveTrackingClient(
         responseParser: (String) -> ArkluzServerResult = String::toArkluzServerResult,
     ): ArkluzServerResult =
         withDiagnostics(diagnosticRequest) { recordOutcome ->
-            httpClient.newCall(request).execute().use { response ->
-                val serverMessage =
-                    response.body
-                        .string()
-                        .toReadableServerMessage()
-                if (!response.isSuccessful) {
-                    recordOutcome(LiveTrackingDiagnosticResult.HTTP_ERROR, response.code)
-                    throw ArkluzHttpException(response.code, response.toShortHttpErrorMessage())
+            httpClient
+                .newCall(request.newBuilder().tag(LiveTrackingDiagnosticRequest::class.java, diagnosticRequest).build())
+                .execute()
+                .use { response ->
+                    val serverMessage =
+                        response.body
+                            .string()
+                            .toReadableServerMessage()
+                    if (!response.isSuccessful) {
+                        recordOutcome(LiveTrackingDiagnosticResult.HTTP_ERROR, response.code)
+                        throw ArkluzHttpException(
+                            response.code,
+                            response.toShortHttpErrorMessage(),
+                            arkluzRetryAfterMillis(response.header("Retry-After"), System.currentTimeMillis()),
+                        )
+                    }
+                    if (serverMessage.isArkluzError()) {
+                        recordOutcome(LiveTrackingDiagnosticResult.SERVER_REJECTED, response.code)
+                        error(serverMessage)
+                    }
+                    val serverResult =
+                        runCatching { responseParser(serverMessage) }
+                            .getOrElse { error ->
+                                recordOutcome(LiveTrackingDiagnosticResult.SERVER_REJECTED, response.code)
+                                throw error
+                            }
+                    recordOutcome(LiveTrackingDiagnosticResult.SUCCESS, response.code)
+                    serverResult
                 }
-                if (serverMessage.isArkluzError()) {
-                    recordOutcome(LiveTrackingDiagnosticResult.SERVER_REJECTED, response.code)
-                    error(serverMessage)
-                }
-                val serverResult =
-                    runCatching { responseParser(serverMessage) }
-                        .getOrElse { error ->
-                            recordOutcome(LiveTrackingDiagnosticResult.SERVER_REJECTED, response.code)
-                            throw error
-                        }
-                recordOutcome(LiveTrackingDiagnosticResult.SUCCESS, response.code)
-                serverResult
-            }
         }
 
     private fun executeSmsSupport(
@@ -565,7 +594,16 @@ internal class ArkluzLiveTrackingClient(
         return batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
     }
 
-    private fun gsmSignalPercent(): Int = -1
+    private fun gsmSignalPercent(): Int =
+        runCatching { gsmSignalPercentProvider() }
+            .getOrDefault(UNKNOWN_GSM_SIGNAL_PERCENT)
+            .let { value ->
+                if (value < 0) UNKNOWN_GSM_SIGNAL_PERCENT else value.coerceIn(0, 100)
+            }
+
+    private companion object {
+        const val UNKNOWN_GSM_SIGNAL_PERCENT = -1
+    }
 }
 
 private fun LiveTrackingSettings.toDiagnosticRequest(
@@ -588,7 +626,19 @@ private fun ArkluzLocationUpdate.toDiagnosticRequest(): LiveTrackingDiagnosticRe
         stop = stop,
         pause = pause,
         resume = resume,
-    )
+        gpsAccuracyMeters = accuracyMeters.takeIf { it.isFinite() && it >= 0f },
+        fixAgeMillis = locationDiagnostics?.fixAgeMillis,
+        distanceFromPreviousMeters = locationDiagnostics?.distanceFromPreviousMeters,
+        impliedSpeedMetersPerSecond = locationDiagnostics?.impliedSpeedMetersPerSecond,
+        speedAccuracyMetersPerSecond = locationDiagnostics?.speedAccuracyMetersPerSecond,
+        effectiveJumpThresholdMeters = locationDiagnostics?.effectiveJumpThresholdMeters,
+        poorAccuracy = locationDiagnostics?.poorAccuracy,
+        speedEvidence = locationDiagnostics?.speedEvidence,
+        locationQualityResult = locationDiagnostics?.qualityResult?.name,
+        locationQualityReason = locationDiagnostics?.qualityReason,
+        gsmSignalPercent = gsmSignalPercent,
+        isCatchUp = isCatchUp,
+    ).copy(pointId = pointId, fixTimestampEpochMillis = epochMilliseconds)
 
 @Suppress("LongParameterList")
 private fun diagnosticRequestWithRecipients(
@@ -600,6 +650,18 @@ private fun diagnosticRequestWithRecipients(
     stop: Boolean = false,
     pause: Boolean = false,
     resume: Boolean = false,
+    gpsAccuracyMeters: Float? = null,
+    fixAgeMillis: Long? = null,
+    distanceFromPreviousMeters: Double? = null,
+    impliedSpeedMetersPerSecond: Double? = null,
+    speedAccuracyMetersPerSecond: Float? = null,
+    effectiveJumpThresholdMeters: Double? = null,
+    poorAccuracy: Boolean? = null,
+    speedEvidence: LiveTrackingSpeedEvidence? = null,
+    locationQualityResult: String? = null,
+    locationQualityReason: String? = null,
+    gsmSignalPercent: Int? = null,
+    isCatchUp: Boolean = false,
 ): LiveTrackingDiagnosticRequest {
     val alertRecipientValues = recipientValues(alertRecipients)
     return LiveTrackingDiagnosticRequest(
@@ -613,6 +675,18 @@ private fun diagnosticRequestWithRecipients(
         stop = stop,
         pause = pause,
         resume = resume,
+        gpsAccuracyMeters = gpsAccuracyMeters,
+        fixAgeMillis = fixAgeMillis,
+        distanceFromPreviousMeters = distanceFromPreviousMeters,
+        impliedSpeedMetersPerSecond = impliedSpeedMetersPerSecond,
+        speedAccuracyMetersPerSecond = speedAccuracyMetersPerSecond,
+        effectiveJumpThresholdMeters = effectiveJumpThresholdMeters,
+        poorAccuracy = poorAccuracy,
+        speedEvidence = speedEvidence,
+        locationQualityResult = locationQualityResult,
+        locationQualityReason = locationQualityReason,
+        gsmSignalPercent = gsmSignalPercent,
+        isCatchUp = isCatchUp,
     )
 }
 
@@ -698,11 +772,39 @@ private const val ARKLUZ_API_HOST = "arkluz.com"
 internal class ArkluzHttpException(
     val code: Int,
     message: String,
+    val retryAfterMillis: Long? = null,
 ) : IOException(message)
 
 internal fun Throwable.isRetryableArkluzFailure(): Boolean =
     this is IOException &&
-        (this !is ArkluzHttpException || code >= 500)
+        (this !is ArkluzHttpException || code >= 500 || code in setOf(401, 403, 408, 429))
+
+internal class ArkluzRetryDeferredException(
+    val remainingMillis: Long,
+) : IOException("Waiting before retrying Arkluz")
+
+internal class LiveTrackingSendDeferredException :
+    IOException(
+        "The normal position is no longer eligible; it remains stored",
+    )
+
+internal fun arkluzRetryAfterMillis(
+    header: String?,
+    nowEpochMilliseconds: Long,
+): Long? {
+    val value = header?.trim() ?: return null
+    val seconds = value.toLongOrNull()
+    return if (seconds != null) {
+        seconds.takeIf { it >= 0L && it <= Long.MAX_VALUE / 1_000L }?.times(1_000L)
+    } else {
+        runCatching {
+            (
+                ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() -
+                    nowEpochMilliseconds
+            ).coerceAtLeast(0L)
+        }.getOrNull()
+    }
+}
 
 internal fun Throwable.toArkluzFailureDetail(): String =
     when (this) {
@@ -784,6 +886,10 @@ private fun String.toArkluzServerResult(): ArkluzServerResult {
         groupAvailable = equals("group available", ignoreCase = true),
     )
 }
+
+// Legacy tracking GET accepts successful HTTP responses after execute checks known server errors.
+// Do not impose a new response-body contract before Arkluz supplies one.
+internal fun String.toArkluzTrackingResult(): ArkluzServerResult = toArkluzServerResult()
 
 internal fun String.toArkluzUploadResult(): ArkluzServerResult {
     val response = trim()

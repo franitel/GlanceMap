@@ -10,6 +10,7 @@ import com.glancemap.glancemapwearos.core.service.diagnostics.CompassHeadingDiag
 import com.glancemap.glancemapwearos.core.service.diagnostics.CompassHeadingReferenceDiagnostics
 import com.glancemap.glancemapwearos.core.service.diagnostics.CompassHeadingReferenceProviderSample
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
+import com.glancemap.glancemapwearos.core.service.diagnostics.ScreenOffActivityDiagnostics
 import com.glancemap.glancemapwearos.core.service.diagnostics.isCompassTelemetryCaptureActive
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
@@ -52,6 +53,10 @@ internal class FusedOrientationProviderAdapter(
     private val _headingErrorDeg = MutableStateFlow<Float?>(null)
     private val _conservativeHeadingErrorDeg = MutableStateFlow<Float?>(null)
     private val _headingSampleElapsedRealtimeMs = MutableStateFlow<Long?>(null)
+    private val _headingSampleArrivalElapsedRealtimeMs = MutableStateFlow<Long?>(null)
+    private val _headingSampleSequenceId = MutableStateFlow<Long?>(null)
+    private val _headingSampleHeldOutput = MutableStateFlow(false)
+    private val _headingProvenance = MutableStateFlow<CompassHeadingProvenance?>(null)
     private val _headingSampleStale = MutableStateFlow(false)
     private val _headingSource = MutableStateFlow(HeadingSource.NONE)
     private val _headingSourceStatus =
@@ -99,12 +104,10 @@ internal class FusedOrientationProviderAdapter(
 
     @Volatile private var fusedWarmupActive = false
 
-    // Once the game-rotation witness proves unreliable, retain its verdict for this provider
-    // session. Re-registering it on every Fused request restart would spend sensor power without
-    // contributing to the rendered heading.
-    @Volatile private var relativeWitnessListenerSuppressedForSession = false
-
     @Volatile private var latestIntegritySnapshot = headingIntegrityEngine.snapshot()
+
+    private var latestRelativeMotionSample: CompassRelativeMotionSample? = null
+    private var lastRelativeMotionPublishAtElapsedMs = 0L
 
     @Volatile private var northReferenceMode = NorthReferenceMode.TRUE
 
@@ -117,8 +120,6 @@ internal class FusedOrientationProviderAdapter(
     @Volatile private var orientationRequestGeneration = 0L
 
     @Volatile private var activeOrientationListener: DeviceOrientationListener? = null
-
-    @Volatile private var dispatchedOrientationRequestGeneration = 0L
 
     // Cached once per start() — GoogleApiAvailability.isGooglePlayServicesAvailable() is a
     // cross-process binder call; caching avoids IPC overhead on every heading update.
@@ -169,6 +170,10 @@ internal class FusedOrientationProviderAdapter(
 
     @Volatile private var lastConfirmedFusedSampleElapsedRealtimeMs = 0L
 
+    @Volatile private var lastAcceptedFusedSourceMeasurementAtElapsedMs = 0L
+
+    @Volatile private var fusedSourceSampleSequenceId = 0L
+
     @Volatile private var fusedStaleRecoveryAttempted = false
 
     @Volatile private var fusedStaleRecoveryStartedAtElapsedMs = 0L
@@ -185,16 +190,21 @@ internal class FusedOrientationProviderAdapter(
             if (!started || _useFallbackProvider.value) return@Runnable
             val sampleAtElapsedMs = lastConfirmedFusedSampleElapsedRealtimeMs
             if (sampleAtElapsedMs <= 0L) return@Runnable
-            val sampleAgeMs =
-                (SystemClock.elapsedRealtime() - sampleAtElapsedMs).coerceAtLeast(0L)
-            if (sampleAgeMs < FUSED_ORIENTATION_SAMPLE_STALE_MS) {
+            val nowElapsedMs = SystemClock.elapsedRealtime()
+            val remainingFreshnessMs =
+                fusedSourceFreshnessRemainingMs(
+                    sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                    nowElapsedMs = nowElapsedMs,
+                )
+            if (remainingFreshnessMs > 0L) {
                 fusedFreshnessCheckScheduled = true
                 callbackHandler?.postDelayed(
                     fusedSampleFreshnessRunnable,
-                    FUSED_ORIENTATION_SAMPLE_STALE_MS - sampleAgeMs,
+                    remainingFreshnessMs,
                 )
                 return@Runnable
             }
+            val sampleAgeMs = (nowElapsedMs - sampleAtElapsedMs).coerceAtLeast(0L)
             _headingSampleStale.value = true
             if (fusedStaleRecoveryAttempted) {
                 _accuracy.value = SensorManager.SENSOR_STATUS_UNRELIABLE
@@ -248,7 +258,6 @@ internal class FusedOrientationProviderAdapter(
 
         lowPowerMode = lowPower
         started = true
-        relativeWitnessListenerSuppressedForSession = false
         val startElapsedMs = SystemClock.elapsedRealtime()
         fusedStaleRecoveryAttempted = false
         fusedStaleRecoveryStartedAtElapsedMs = 0L
@@ -282,7 +291,6 @@ internal class FusedOrientationProviderAdapter(
             recentUsableFusedHeadingAgeMs(SystemClock.elapsedRealtime()) != null
         started = false
         stopOrientationUpdates()
-        relativeWitnessListenerSuppressedForSession = false
         callbackThread?.quitSafely()
         callbackThread = null
         callbackHandler = null
@@ -300,6 +308,8 @@ internal class FusedOrientationProviderAdapter(
         lastFusedHeadingPublishAtElapsedMs = 0L
         activeTurnPublicationTracker.reset()
         lastConfirmedFusedSampleElapsedRealtimeMs = 0L
+        lastAcceptedFusedSourceMeasurementAtElapsedMs = 0L
+        fusedSourceSampleSequenceId = 0L
         fusedStaleRecoveryAttempted = false
         fusedStaleRecoveryStartedAtElapsedMs = 0L
         fusedFreshnessCheckScheduled = false
@@ -440,7 +450,9 @@ internal class FusedOrientationProviderAdapter(
             reason = reason,
             preserveRecentFusedHeading = preserveRecentFusedHeading,
         )
-        startIntegritySensorMonitor()
+        val requestGeneration = orientationRequestGeneration + 1L
+        orientationRequestGeneration = requestGeneration
+        startIntegritySensorMonitor(requestGeneration = requestGeneration)
 
         val samplingPeriodMicros = currentSamplingPeriodMicros()
         val usingBoost = isRecalibrationBoostActive()
@@ -452,6 +464,7 @@ internal class FusedOrientationProviderAdapter(
                 "state=starting_fused",
         )
         registerOrientationRequest(
+            requestGeneration = requestGeneration,
             samplingPeriodMicros = samplingPeriodMicros,
             usingBoost = usingBoost,
             reason = reason,
@@ -459,18 +472,19 @@ internal class FusedOrientationProviderAdapter(
     }
 
     private fun registerOrientationRequest(
+        requestGeneration: Long,
         samplingPeriodMicros: Long,
         usingBoost: Boolean,
         reason: String,
     ) {
         val request = DeviceOrientationRequest.Builder(samplingPeriodMicros).build()
-        val requestGeneration = orientationRequestGeneration + 1L
-        orientationRequestGeneration = requestGeneration
         val requestListener =
             DeviceOrientationListener { orientation ->
                 if (requestGeneration == orientationRequestGeneration) {
-                    dispatchedOrientationRequestGeneration = requestGeneration
-                    handleDeviceOrientationWithIntegrity(orientation)
+                    handleDeviceOrientationWithIntegrity(
+                        orientation = orientation,
+                        requestGeneration = requestGeneration,
+                    )
                 }
             }
         activeOrientationListener = requestListener
@@ -634,52 +648,131 @@ internal class FusedOrientationProviderAdapter(
         lastFusedSampleLogAtElapsedMs = 0L
         fusedWarmupActive = true
         resetUnusableFusedSampleState()
+        lastAcceptedFusedSourceMeasurementAtElapsedMs = 0L
+        fusedSourceSampleSequenceId = 0L
         publishOwnRenderState()
     }
 
-    private fun startIntegritySensorMonitor() {
+    private fun startIntegritySensorMonitor(requestGeneration: Long) {
         val handler = callbackHandler ?: return
         integritySensorMonitor.start(
             handler = handler,
             lowPower = lowPowerMode && !isRecalibrationBoostActive(),
-            enableRelativeWitness = !relativeWitnessListenerSuppressedForSession,
             onRelativeHeading = { witness, atElapsedMs ->
-                val headingDeg = witness.headingDeg
-                if (headingDeg == null) {
-                    latestIntegritySnapshot =
-                        headingIntegrityEngine.onRelativeWitnessUnavailable(
-                            horizontalProjection = witness.horizontalProjection,
-                        )
-                } else {
-                    latestIntegritySnapshot =
-                        headingIntegrityEngine.onRelativeHeading(
-                            headingDeg = headingDeg,
-                            horizontalProjection = witness.horizontalProjection,
-                            atElapsedMs = atElapsedMs,
-                        )
-                }
+                updateRelativeIntegritySnapshot(
+                    requestGeneration = requestGeneration,
+                    witness = witness,
+                    atElapsedMs = atElapsedMs,
+                )
             },
             onMagneticField = { strengthUt, atElapsedMs ->
-                updateIntegritySnapshot(
-                    next =
-                        headingIntegrityEngine.onMagneticField(
-                            strengthUt = strengthUt,
-                            atElapsedMs = atElapsedMs,
-                        ),
+                updateMagneticIntegritySnapshot(
+                    requestGeneration = requestGeneration,
                     origin = "magnetic_field",
+                    strengthUt = strengthUt,
+                    atElapsedMs = atElapsedMs,
                 )
             },
         )
     }
 
-    @Suppress("LongMethod", "ReturnCount")
-    private fun handleDeviceOrientationWithIntegrity(orientation: DeviceOrientation) {
-        val requestGeneration = dispatchedOrientationRequestGeneration
+    @Synchronized
+    private fun updateRelativeIntegritySnapshot(
+        requestGeneration: Long,
+        witness: RelativeHeadingWitness,
+        atElapsedMs: Long,
+    ) {
         if (!isActiveOrientationRequest(requestGeneration)) return
+        latestRelativeMotionSample =
+            witness.headingDeg?.let { headingDeg ->
+                CompassRelativeMotionSample(
+                    headingDeg = headingDeg,
+                    horizontalProjection = witness.horizontalProjection,
+                    atElapsedMs = atElapsedMs,
+                    provenance = CompassHeadingProvenance(providerType, requestGeneration),
+                    displayRotation = witness.displayRotation,
+                )
+            }
+        latestIntegritySnapshot =
+            witness.headingDeg?.let { headingDeg ->
+                headingIntegrityEngine.onRelativeHeading(
+                    headingDeg = headingDeg,
+                    horizontalProjection = witness.horizontalProjection,
+                    atElapsedMs = atElapsedMs,
+                )
+            } ?: headingIntegrityEngine.onRelativeWitnessUnavailable(
+                horizontalProjection = witness.horizontalProjection,
+            )
+        // Normal absolute publication already carries the latest relative sample. During a hold,
+        // keep motion observable even if absolute callbacks stop changing or become unusable.
+        if (latestIntegritySnapshot.heldOutput || latestIntegritySnapshot.quarantineActive) {
+            val nowElapsedMs = SystemClock.elapsedRealtime()
+            if (
+                shouldPublishFusedHeading(
+                    nowElapsedMs = nowElapsedMs,
+                    lastPublishAtElapsedMs = lastRelativeMotionPublishAtElapsedMs,
+                    lowPowerMode = lowPowerMode,
+                    force = latestRelativeMotionSample == null,
+                )
+            ) {
+                lastRelativeMotionPublishAtElapsedMs = nowElapsedMs
+                publishOwnRenderState()
+            }
+        }
+    }
+
+    @Synchronized
+    private fun updateMagneticIntegritySnapshot(
+        requestGeneration: Long,
+        origin: String,
+        strengthUt: Float,
+        atElapsedMs: Long,
+    ) {
+        if (!isActiveOrientationRequest(requestGeneration)) return
+        updateIntegritySnapshot(
+            next =
+                headingIntegrityEngine.onMagneticField(
+                    strengthUt = strengthUt,
+                    atElapsedMs = atElapsedMs,
+                ),
+            origin = origin,
+            requestGeneration = requestGeneration,
+        )
+    }
+
+    @Synchronized
+    private fun updateAbsoluteIntegritySnapshot(
+        requestGeneration: Long,
+        sample: FusedAbsoluteHeadingSample,
+        origin: String,
+    ): FusedHeadingIntegritySnapshot? {
+        if (!isActiveOrientationRequest(requestGeneration)) return null
+        val next = headingIntegrityEngine.onAbsoluteHeading(sample)
+        updateIntegritySnapshot(
+            next = next,
+            origin = origin,
+            requestGeneration = requestGeneration,
+        )
+        return next
+    }
+
+    @Suppress("LongMethod", "ReturnCount", "CyclomaticComplexMethod")
+    private fun handleDeviceOrientationWithIntegrity(
+        orientation: DeviceOrientation,
+        requestGeneration: Long,
+    ) {
+        if (!isActiveOrientationRequest(requestGeneration)) return
+        ScreenOffActivityDiagnostics.recordCompassCallback()
         val arrivalElapsedMs = SystemClock.elapsedRealtime()
         val sampleAtElapsedMs =
             (orientation.elapsedRealtimeNs / NANOS_PER_MILLISECOND)
                 .takeIf { it > 0L } ?: arrivalElapsedMs
+        val initialMeasurementOrder =
+            classifyFusedMeasurementTimestamp(
+                sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                previousSourceMeasurementAtElapsedMs = lastAcceptedFusedSourceMeasurementAtElapsedMs,
+                callbackArrivalAtElapsedMs = arrivalElapsedMs,
+            )
         recordFusedPerfCallback(arrivalElapsedMs)
 
         val liveHeadingErrorDeg = orientation.headingErrorDegrees
@@ -719,18 +812,65 @@ internal class FusedOrientationProviderAdapter(
         )
 
         if (!isActiveOrientationRequest(requestGeneration)) return
+
+        // The callback can spend its final millisecond in diagnostics. Re-check at the boundary
+        // before it can update integrity or publish a source-time-expired heading.
+        val measurementOrder =
+            if (initialMeasurementOrder == FusedMeasurementOrder.ACCEPTED) {
+                classifyFusedMeasurementTimestamp(
+                    sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                    previousSourceMeasurementAtElapsedMs = lastAcceptedFusedSourceMeasurementAtElapsedMs,
+                    callbackArrivalAtElapsedMs = SystemClock.elapsedRealtime(),
+                )
+            } else {
+                initialMeasurementOrder
+            }
+        if (measurementOrder != FusedMeasurementOrder.ACCEPTED) {
+            recordHeadingEngineSample(
+                absoluteHeadingDeg = absoluteHeadingDeg,
+                resolvedHeadingErrorDeg = headingErrorDeg,
+                liveHeadingErrorDeg = liveHeadingErrorDeg,
+                conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
+                mappedAccuracy = mappedAccuracy,
+                usable = false,
+                snapshot = latestIntegritySnapshot,
+                attitude = orientation.attitude,
+                requestGeneration = requestGeneration,
+                sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                sourceSampleId = null,
+                atElapsedMs = arrivalElapsedMs,
+                measurementDisposition = measurementOrder.telemetryToken,
+            )
+            logDiagnostics(
+                "google_fused measurement ${measurementOrder.telemetryToken} " +
+                    "sourceAtMs=$sampleAtElapsedMs arrivalAtMs=$arrivalElapsedMs",
+            )
+            return
+        }
+
+        val sourceSampleId =
+            acceptFusedMeasurement(
+                requestGeneration = requestGeneration,
+                sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                callbackArrivalAtElapsedMs = arrivalElapsedMs,
+                usable = usableHeading,
+            ) ?: return
         if (!usableHeading) {
             val snapshot =
-                headingIntegrityEngine.onAbsoluteHeading(
-                    FusedAbsoluteHeadingSample(
-                        headingDeg = Float.NaN,
-                        liveErrorDeg = liveHeadingErrorDeg.takeIf(Float::isFinite),
-                        conservativeErrorDeg =
-                            conservativeHeadingErrorDeg.takeIf(Float::isFinite),
-                        atElapsedMs = sampleAtElapsedMs,
-                    ),
-                )
-            updateIntegritySnapshot(next = snapshot, origin = "absolute_unusable")
+                updateAbsoluteIntegritySnapshot(
+                    requestGeneration = requestGeneration,
+                    sample =
+                        FusedAbsoluteHeadingSample(
+                            headingDeg = Float.NaN,
+                            liveErrorDeg = liveHeadingErrorDeg.takeIf(Float::isFinite),
+                            conservativeErrorDeg =
+                                conservativeHeadingErrorDeg.takeIf(Float::isFinite),
+                            atElapsedMs = sampleAtElapsedMs,
+                            callbackArrivalAtElapsedMs = arrivalElapsedMs,
+                            sourceSampleId = sourceSampleId,
+                        ),
+                    origin = "absolute_unusable",
+                ) ?: return
             recordHeadingEngineSample(
                 absoluteHeadingDeg = absoluteHeadingDeg,
                 resolvedHeadingErrorDeg = headingErrorDeg,
@@ -740,13 +880,19 @@ internal class FusedOrientationProviderAdapter(
                 usable = false,
                 snapshot = snapshot,
                 attitude = orientation.attitude,
+                requestGeneration = requestGeneration,
+                sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                sourceSampleId = sourceSampleId,
                 atElapsedMs = arrivalElapsedMs,
+                heldOutput = snapshot.heldOutput,
             )
             publishUnusableFusedSampleState(
+                requestGeneration = requestGeneration,
                 headingErrorDeg = headingErrorDeg,
                 conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
             )
             handleSustainedUnusableHeading(
+                requestGeneration = requestGeneration,
                 nowElapsedMs = arrivalElapsedMs,
                 headingErrorDeg = headingErrorDeg,
                 conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
@@ -754,8 +900,100 @@ internal class FusedOrientationProviderAdapter(
             return
         }
 
-        resetUnusableFusedSampleState()
-        recordConfirmedFusedSample(nowElapsedMs = arrivalElapsedMs)
+        val firstUsableForRequest = markFusedReadyIfNeeded(requestGeneration, arrivalElapsedMs) ?: return
+
+        val snapshot =
+            updateAbsoluteIntegritySnapshot(
+                requestGeneration = requestGeneration,
+                sample =
+                    FusedAbsoluteHeadingSample(
+                        headingDeg = absoluteHeadingDeg,
+                        liveErrorDeg = liveHeadingErrorDeg.takeIf(Float::isFinite),
+                        conservativeErrorDeg =
+                            conservativeHeadingErrorDeg.takeIf(Float::isFinite),
+                        atElapsedMs = sampleAtElapsedMs,
+                        callbackArrivalAtElapsedMs = arrivalElapsedMs,
+                        sourceSampleId = sourceSampleId,
+                    ),
+                origin = "absolute",
+            ) ?: return
+        recordHeadingEngineSample(
+            absoluteHeadingDeg = absoluteHeadingDeg,
+            resolvedHeadingErrorDeg = headingErrorDeg,
+            liveHeadingErrorDeg = liveHeadingErrorDeg,
+            conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
+            mappedAccuracy = mappedAccuracy,
+            usable = true,
+            snapshot = snapshot,
+            attitude = orientation.attitude,
+            requestGeneration = requestGeneration,
+            sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+            sourceSampleId = sourceSampleId,
+            atElapsedMs = arrivalElapsedMs,
+            heldOutput = snapshot.heldOutput,
+        )
+        val renderHeadingDeg = snapshot.renderHeadingDeg ?: return
+        activeTurnPublicationTracker.update(
+            headingDeg = renderHeadingDeg,
+            atElapsedMs = arrivalElapsedMs,
+        )
+        if (firstUsableForRequest) {
+            forcePublishFusedHeading(
+                FusedHeadingPublication(
+                    displayHeading = renderHeadingDeg,
+                    requestGeneration = requestGeneration,
+                    nowElapsedMs = arrivalElapsedMs,
+                    mappedAccuracy = mappedAccuracy,
+                    headingErrorDeg = headingErrorDeg,
+                    conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
+                    sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                    sourceSampleId = sourceSampleId,
+                    heldOutput = snapshot.heldOutput,
+                ),
+            )
+        } else {
+            publishFusedHeadingIfDue(
+                FusedHeadingPublication(
+                    displayHeading = renderHeadingDeg,
+                    requestGeneration = requestGeneration,
+                    nowElapsedMs = arrivalElapsedMs,
+                    mappedAccuracy = mappedAccuracy,
+                    headingErrorDeg = headingErrorDeg,
+                    conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
+                    sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                    sourceSampleId = sourceSampleId,
+                    heldOutput = snapshot.heldOutput,
+                ),
+            )
+        }
+    }
+
+    @Synchronized
+    private fun acceptFusedMeasurement(
+        requestGeneration: Long,
+        sourceMeasurementAtElapsedMs: Long,
+        callbackArrivalAtElapsedMs: Long,
+        usable: Boolean,
+    ): Long? {
+        if (!isActiveOrientationRequest(requestGeneration)) return null
+        lastAcceptedFusedSourceMeasurementAtElapsedMs = sourceMeasurementAtElapsedMs
+        val sourceSampleId = ++fusedSourceSampleSequenceId
+        if (usable) {
+            resetUnusableFusedSampleState()
+            recordConfirmedFusedSample(
+                sourceMeasurementAtElapsedMs = sourceMeasurementAtElapsedMs,
+                callbackArrivalAtElapsedMs = callbackArrivalAtElapsedMs,
+            )
+        }
+        return sourceSampleId
+    }
+
+    @Synchronized
+    private fun markFusedReadyIfNeeded(
+        requestGeneration: Long,
+        arrivalElapsedMs: Long,
+    ): Boolean? {
+        if (!isActiveOrientationRequest(requestGeneration)) return null
         val firstUsableForRequest = awaitingFusedReady
         if (firstUsableForRequest) {
             awaitingFusedReady = false
@@ -767,57 +1005,17 @@ internal class FusedOrientationProviderAdapter(
                     "latencyMs=${(arrivalElapsedMs - lastOrientationRequestAtElapsedMs).coerceAtLeast(0L)}",
             )
         }
-
-        val snapshot =
-            headingIntegrityEngine.onAbsoluteHeading(
-                FusedAbsoluteHeadingSample(
-                    headingDeg = absoluteHeadingDeg,
-                    liveErrorDeg = liveHeadingErrorDeg.takeIf(Float::isFinite),
-                    conservativeErrorDeg = conservativeHeadingErrorDeg.takeIf(Float::isFinite),
-                    atElapsedMs = sampleAtElapsedMs,
-                ),
-            )
-        updateIntegritySnapshot(next = snapshot, origin = "absolute")
-        recordHeadingEngineSample(
-            absoluteHeadingDeg = absoluteHeadingDeg,
-            resolvedHeadingErrorDeg = headingErrorDeg,
-            liveHeadingErrorDeg = liveHeadingErrorDeg,
-            conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
-            mappedAccuracy = mappedAccuracy,
-            usable = true,
-            snapshot = snapshot,
-            attitude = orientation.attitude,
-            atElapsedMs = arrivalElapsedMs,
-        )
-        val renderHeadingDeg = snapshot.renderHeadingDeg ?: return
-        activeTurnPublicationTracker.update(
-            headingDeg = renderHeadingDeg,
-            atElapsedMs = arrivalElapsedMs,
-        )
-        if (firstUsableForRequest) {
-            forcePublishFusedHeading(
-                displayHeading = renderHeadingDeg,
-                nowElapsedMs = arrivalElapsedMs,
-                mappedAccuracy = mappedAccuracy,
-                headingErrorDeg = headingErrorDeg,
-                conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
-            )
-        } else {
-            publishFusedHeadingIfDue(
-                displayHeading = renderHeadingDeg,
-                nowElapsedMs = arrivalElapsedMs,
-                mappedAccuracy = mappedAccuracy,
-                headingErrorDeg = headingErrorDeg,
-                conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
-            )
-        }
+        return firstUsableForRequest
     }
 
+    @Synchronized
     private fun handleSustainedUnusableHeading(
+        requestGeneration: Long,
         nowElapsedMs: Long,
         headingErrorDeg: Float,
         conservativeHeadingErrorDeg: Float,
     ) {
+        if (!isActiveOrientationRequest(requestGeneration)) return
         val update =
             computeFusedUnusableHeadingUpdate(
                 nowElapsedMs = nowElapsedMs,
@@ -837,10 +1035,14 @@ internal class FusedOrientationProviderAdapter(
         startFallbackProvider(reason = "unusable_heading")
     }
 
+    @Suppress("CyclomaticComplexMethod")
+    @Synchronized
     private fun updateIntegritySnapshot(
         next: FusedHeadingIntegritySnapshot,
         origin: String,
+        requestGeneration: Long? = null,
     ) {
+        if (requestGeneration != null && !isActiveOrientationRequest(requestGeneration)) return
         val previous = latestIntegritySnapshot
         latestIntegritySnapshot = next
         if (origin == "magnetic_field") {
@@ -851,28 +1053,31 @@ internal class FusedOrientationProviderAdapter(
             )
         }
         val interference = next.magneticQuality == CompassMagneticQuality.INTERFERENCE
-        if (next.relativeWitnessSuppressed && !relativeWitnessListenerSuppressedForSession) {
-            relativeWitnessListenerSuppressedForSession = true
-            if (integritySensorMonitor.disableRelativeHeading()) {
-                logDiagnostics("google_fused integrity relative_witness listener=stopped reason=suppressed")
-            }
-        }
         val interferenceChanged = _magneticInterference.value != interference
         _magneticInterference.value = interference
         val transition =
             previous.state != next.state ||
                 previous.reason != next.reason ||
                 previous.magneticQuality != next.magneticQuality ||
+                previous.severeMagneticInterference != next.severeMagneticInterference ||
                 previous.quarantineActive != next.quarantineActive ||
-                previous.recoveryActive != next.recoveryActive
+                previous.recoveryActive != next.recoveryActive ||
+                previous.relativeWitnessAvailable != next.relativeWitnessAvailable ||
+                previous.relativeWitnessSuppressed != next.relativeWitnessSuppressed ||
+                previous.unresolvedIndependentDisagreement != next.unresolvedIndependentDisagreement ||
+                previous.trusted != next.trusted
         if (transition) {
             logDiagnostics(
                 "google_fused integrity origin=$origin state=${next.state.telemetryToken} " +
                     "reason=${next.reason.telemetryToken} renderable=${next.renderable} " +
                     "trusted=${next.trusted} magnetic=${next.magneticQuality.telemetryToken} " +
                     "fieldUt=${next.magneticFieldUt.formatOrNA(1)} " +
+                    "severeInterference=${next.severeMagneticInterference} " +
                     "disagreementDeg=${next.absoluteRelativeDisagreementDeg.formatOrNA(1)} " +
                     "spreadDeg=${next.residualSpreadDeg.formatOrNA(1)} " +
+                    "witnessAvailable=${next.relativeWitnessAvailable} " +
+                    "witnessSuppressed=${next.relativeWitnessSuppressed} " +
+                    "unresolvedIndependentDisagreement=${next.unresolvedIndependentDisagreement} " +
                     "quarantine=${next.quarantineActive} recovery=${next.recoveryActive}",
             )
         }
@@ -889,7 +1094,12 @@ internal class FusedOrientationProviderAdapter(
         usable: Boolean,
         snapshot: FusedHeadingIntegritySnapshot,
         attitude: FloatArray,
+        requestGeneration: Long,
         atElapsedMs: Long,
+        sourceMeasurementAtElapsedMs: Long = atElapsedMs,
+        sourceSampleId: Long? = null,
+        measurementDisposition: String = "accepted",
+        heldOutput: Boolean = false,
     ) {
         val tilt = fusedAttitudeTilt(attitude)
         CompassHeadingDiagnostics.recordEngineSample(
@@ -905,23 +1115,40 @@ internal class FusedOrientationProviderAdapter(
             northBasis = CompassNorthBasis.GOOGLE_AUTOMATIC,
             pitchDeg = tilt?.pitchDeg,
             rollDeg = tilt?.rollDeg,
+            sourceMeasurementAtElapsedMs = sourceMeasurementAtElapsedMs,
+            callbackArrivalAtElapsedMs = atElapsedMs,
+            sourceSampleId = sourceSampleId,
+            measurementDisposition = measurementDisposition,
+            heldOutput = heldOutput,
+            provenance =
+                CompassHeadingProvenance(
+                    provider = providerType,
+                    generation = requestGeneration,
+                ),
             atElapsedMs = atElapsedMs,
         )
-        CompassHeadingReferenceDiagnostics.recordProvider(
-            sample =
-                CompassHeadingReferenceProviderSample(
-                    googleFusedHeadingDeg = absoluteHeadingDeg,
-                    targetHeadingDeg = snapshot.renderHeadingDeg,
-                    usable = usable,
-                    northBasis = CompassNorthBasis.GOOGLE_AUTOMATIC,
-                    magneticFieldUt = snapshot.magneticFieldUt,
-                    integrityState = snapshot.state,
-                    pitchDeg = tilt?.pitchDeg,
-                    rollDeg = tilt?.rollDeg,
-                    atElapsedMs = atElapsedMs,
-                ),
-            declinationLocation = fallbackDeclinationLocation,
-        )
+        if (usable) {
+            CompassHeadingReferenceDiagnostics.recordProvider(
+                sample =
+                    CompassHeadingReferenceProviderSample(
+                        googleFusedHeadingDeg = absoluteHeadingDeg,
+                        targetHeadingDeg = snapshot.renderHeadingDeg,
+                        usable = true,
+                        northBasis = CompassNorthBasis.GOOGLE_AUTOMATIC,
+                        magneticFieldUt = snapshot.magneticFieldUt,
+                        integrityState = snapshot.state,
+                        pitchDeg = tilt?.pitchDeg,
+                        rollDeg = tilt?.rollDeg,
+                        provenance =
+                            CompassHeadingProvenance(
+                                provider = providerType,
+                                generation = requestGeneration,
+                            ),
+                        atElapsedMs = sourceMeasurementAtElapsedMs,
+                    ),
+                declinationLocation = fallbackDeclinationLocation,
+            )
+        }
     }
 
     private fun fusedAttitudeTilt(attitude: FloatArray): FusedAttitudeTilt? {
@@ -941,19 +1168,40 @@ internal class FusedOrientationProviderAdapter(
         val rollDeg: Float,
     )
 
+    private data class FusedHeadingPublication(
+        val displayHeading: Float,
+        val requestGeneration: Long,
+        val nowElapsedMs: Long,
+        val mappedAccuracy: Int,
+        val headingErrorDeg: Float,
+        val conservativeHeadingErrorDeg: Float,
+        val sourceMeasurementAtElapsedMs: Long,
+        val sourceSampleId: Long?,
+        val heldOutput: Boolean,
+    )
+
+    @Suppress("ReturnCount")
+    @Synchronized
     private fun publishFusedHeadingIfDue(
-        displayHeading: Float,
-        nowElapsedMs: Long,
-        mappedAccuracy: Int,
-        headingErrorDeg: Float,
-        conservativeHeadingErrorDeg: Float,
+        publication: FusedHeadingPublication,
     ) {
+        if (!isActiveOrientationRequest(publication.requestGeneration)) return
+        if (
+            isFusedSourceMeasurementStale(
+                sourceMeasurementAtElapsedMs = publication.sourceMeasurementAtElapsedMs,
+                callbackArrivalAtElapsedMs = SystemClock.elapsedRealtime(),
+            )
+        ) {
+            _headingSampleStale.value = true
+            publishOwnRenderState()
+            return
+        }
         val activeTurn =
             !lowPowerMode &&
                 activeTurnPublicationTracker.active
         if (
             !shouldPublishFusedHeading(
-                nowElapsedMs = nowElapsedMs,
+                nowElapsedMs = publication.nowElapsedMs,
                 lastPublishAtElapsedMs = lastFusedHeadingPublishAtElapsedMs,
                 lowPowerMode = lowPowerMode,
                 activeTurn = activeTurn,
@@ -962,34 +1210,32 @@ internal class FusedOrientationProviderAdapter(
         ) {
             return
         }
-        _heading.value = displayHeading
-        _accuracy.value = mappedAccuracy
-        _headingErrorDeg.value = headingErrorDeg.takeIf { it.isFinite() && it >= 0f }
+        _heading.value = publication.displayHeading
+        _accuracy.value = publication.mappedAccuracy
+        _headingErrorDeg.value = publication.headingErrorDeg.takeIf { it.isFinite() && it >= 0f }
         _conservativeHeadingErrorDeg.value =
-            conservativeHeadingErrorDeg.takeIf { it.isFinite() && it >= 0f }
-        _headingSampleElapsedRealtimeMs.value = nowElapsedMs
+            publication.conservativeHeadingErrorDeg.takeIf { it.isFinite() && it >= 0f }
+        _headingSampleElapsedRealtimeMs.value = publication.sourceMeasurementAtElapsedMs
+        _headingSampleArrivalElapsedRealtimeMs.value = publication.nowElapsedMs
+        _headingSampleSequenceId.value = publication.sourceSampleId
+        _headingSampleHeldOutput.value = publication.heldOutput
+        _headingProvenance.value =
+            CompassHeadingProvenance(
+                provider = providerType,
+                generation = publication.requestGeneration,
+            )
         _headingSampleStale.value = false
         fusedWarmupActive = false
         updateHeadingSourceState(HeadingSource.FUSED_ORIENTATION)
-        lastFusedHeadingPublishAtElapsedMs = nowElapsedMs
-        recordFusedPerfHeadingPublish(nowElapsedMs, activeTurn)
+        lastFusedHeadingPublishAtElapsedMs = publication.nowElapsedMs
+        recordFusedPerfHeadingPublish(publication.nowElapsedMs, activeTurn)
     }
 
     private fun forcePublishFusedHeading(
-        displayHeading: Float,
-        nowElapsedMs: Long,
-        mappedAccuracy: Int,
-        headingErrorDeg: Float,
-        conservativeHeadingErrorDeg: Float,
+        publication: FusedHeadingPublication,
     ) {
         lastFusedHeadingPublishAtElapsedMs = 0L
-        publishFusedHeadingIfDue(
-            displayHeading = displayHeading,
-            nowElapsedMs = nowElapsedMs,
-            mappedAccuracy = mappedAccuracy,
-            headingErrorDeg = headingErrorDeg,
-            conservativeHeadingErrorDeg = conservativeHeadingErrorDeg,
-        )
+        publishFusedHeadingIfDue(publication)
     }
 
     private fun publishNorthReferenceStatus() {
@@ -1047,6 +1293,10 @@ internal class FusedOrientationProviderAdapter(
                 headingErrorDeg = _headingErrorDeg.value,
                 conservativeHeadingErrorDeg = _conservativeHeadingErrorDeg.value,
                 headingSampleElapsedRealtimeMs = _headingSampleElapsedRealtimeMs.value,
+                headingSampleArrivalElapsedRealtimeMs = _headingSampleArrivalElapsedRealtimeMs.value,
+                headingSampleSequenceId = _headingSampleSequenceId.value,
+                headingSampleHeldOutput = _headingSampleHeldOutput.value,
+                headingProvenance = _headingProvenance.value,
                 headingSampleStale = _headingSampleStale.value,
                 headingSource = _headingSource.value,
                 headingSourceStatus = _headingSourceStatus.value,
@@ -1059,8 +1309,13 @@ internal class FusedOrientationProviderAdapter(
                 northBasis = CompassNorthBasis.GOOGLE_AUTOMATIC,
                 magneticQuality = latestIntegritySnapshot.magneticQuality,
                 magneticFieldUt = latestIntegritySnapshot.magneticFieldUt,
+                severeMagneticInterference = latestIntegritySnapshot.severeMagneticInterference,
                 quarantineActive = latestIntegritySnapshot.quarantineActive,
+                headingJumpHeld = latestIntegritySnapshot.headingJumpHeld,
+                unresolvedIndependentDisagreement =
+                    latestIntegritySnapshot.unresolvedIndependentDisagreement,
                 relativeHeadingDeg = latestIntegritySnapshot.relativeHeadingDeg,
+                relativeMotionSample = latestRelativeMotionSample,
             )
     }
 
@@ -1117,6 +1372,7 @@ internal class FusedOrientationProviderAdapter(
         fallbackProvider.stop()
     }
 
+    @Synchronized
     private fun stopOrientationUpdates() {
         if (orientationUpdatesRegistered && isCompassTelemetryCaptureActive()) {
             val wakeSnapshot = CompassHeadingDiagnostics.wakeHeadingSnapshot()
@@ -1128,8 +1384,9 @@ internal class FusedOrientationProviderAdapter(
             )
         }
         integritySensorMonitor.stop()
+        latestRelativeMotionSample = null
+        lastRelativeMotionPublishAtElapsedMs = 0L
         orientationRequestGeneration += 1L
-        dispatchedOrientationRequestGeneration = 0L
         val listenerToRemove = activeOrientationListener
         activeOrientationListener = null
         awaitingFusedReady = false
@@ -1155,9 +1412,12 @@ internal class FusedOrientationProviderAdapter(
         }
 
     private fun isActiveOrientationRequest(requestGeneration: Long): Boolean =
-        started &&
-            !_useFallbackProvider.value &&
-            requestGeneration == orientationRequestGeneration
+        isCurrentFusedRequest(
+            requestGeneration = requestGeneration,
+            activeRequestGeneration = orientationRequestGeneration,
+            started = started,
+            usingFallback = _useFallbackProvider.value,
+        )
 
     private fun isGoogleOrientationAvailable(): Boolean =
         GoogleApiAvailability
@@ -1177,6 +1437,10 @@ internal class FusedOrientationProviderAdapter(
             _accuracy.value = SensorManager.SENSOR_STATUS_UNRELIABLE
             _headingErrorDeg.value = null
             _conservativeHeadingErrorDeg.value = null
+            _headingSampleArrivalElapsedRealtimeMs.value = null
+            _headingSampleSequenceId.value = null
+            _headingSampleHeldOutput.value = false
+            _headingProvenance.value = null
             updateHeadingSourceState(HeadingSource.NONE)
         } else {
             publishOwnRenderState()
@@ -1190,10 +1454,19 @@ internal class FusedOrientationProviderAdapter(
             lastConfirmedFusedSampleElapsedRealtimeMs == sampleAtElapsedMs &&
             !fusedFreshnessCheckScheduled
         ) {
+            val remainingFreshnessMs =
+                fusedSourceFreshnessRemainingMs(
+                    sourceMeasurementAtElapsedMs = sampleAtElapsedMs,
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                )
+            if (remainingFreshnessMs <= 0L) {
+                fusedSampleFreshnessRunnable.run()
+                return
+            }
             fusedFreshnessCheckScheduled = true
             handler.postDelayed(
                 fusedSampleFreshnessRunnable,
-                FUSED_ORIENTATION_SAMPLE_STALE_MS,
+                remainingFreshnessMs,
             )
         }
     }
@@ -1252,13 +1525,15 @@ internal class FusedOrientationProviderAdapter(
         return liveErrorDeg
     }
 
-    private fun recordConfirmedFusedSample(nowElapsedMs: Long) {
-        // Keep freshness tied to the full fused callback stream, but only publish render state
-        // alongside the rate-limited heading in publishFusedHeadingIfDue(). This prevents
-        // over-delivering devices from invalidating the 25 Hz UI publication cap.
-        lastConfirmedFusedSampleElapsedRealtimeMs = nowElapsedMs
+    private fun recordConfirmedFusedSample(
+        sourceMeasurementAtElapsedMs: Long,
+        callbackArrivalAtElapsedMs: Long,
+    ) {
+        // Freshness follows source measurement time, not a recent callback carrying an old
+        // orientation. Rendering remains rate-limited, but transport freshness is not.
+        lastConfirmedFusedSampleElapsedRealtimeMs = sourceMeasurementAtElapsedMs
         val staleRecoveryHealthyMs =
-            (nowElapsedMs - fusedStaleRecoveryStartedAtElapsedMs).coerceAtLeast(0L)
+            (callbackArrivalAtElapsedMs - fusedStaleRecoveryStartedAtElapsedMs).coerceAtLeast(0L)
         if (
             fusedStaleRecoveryAttempted &&
             fusedStaleRecoveryStartedAtElapsedMs > 0L &&
@@ -1270,14 +1545,17 @@ internal class FusedOrientationProviderAdapter(
                 "google_fused stale_recovery_healthy durationMs=$staleRecoveryHealthyMs",
             )
         }
-        recordFusedPerfConfirmed(nowElapsedMs)
-        scheduleFusedSampleFreshnessTimeout(sampleAtElapsedMs = nowElapsedMs)
+        recordFusedPerfConfirmed(callbackArrivalAtElapsedMs)
+        scheduleFusedSampleFreshnessTimeout(sampleAtElapsedMs = sourceMeasurementAtElapsedMs)
     }
 
+    @Synchronized
     private fun publishUnusableFusedSampleState(
+        requestGeneration: Long,
         headingErrorDeg: Float,
         conservativeHeadingErrorDeg: Float,
     ) {
+        if (!isActiveOrientationRequest(requestGeneration)) return
         _accuracy.value = SensorManager.SENSOR_STATUS_UNRELIABLE
         _headingErrorDeg.value = headingErrorDeg.takeIf { it.isFinite() && it >= 0f }
         _conservativeHeadingErrorDeg.value =
@@ -1395,10 +1673,90 @@ internal fun isUsableGoogleFusedHeadingError(
     headingErrorDeg: Float,
 ): Boolean = headingErrorDeg.isFinite() && headingErrorDeg in 0f..<FUSED_INVALID_HEADING_ERROR_DEG
 
+internal fun isCurrentFusedRequest(
+    requestGeneration: Long,
+    activeRequestGeneration: Long,
+    started: Boolean,
+    usingFallback: Boolean,
+): Boolean =
+    started &&
+        !usingFallback &&
+        requestGeneration == activeRequestGeneration
+
 internal fun isUsableGoogleFusedOrientationSample(
     headingDeg: Float,
     headingErrorDeg: Float,
 ): Boolean = headingDeg.isFinite() && isUsableGoogleFusedHeadingError(headingErrorDeg)
+
+internal enum class FusedMeasurementOrder(
+    val telemetryToken: String,
+) {
+    ACCEPTED("accepted"),
+    DUPLICATE("duplicate_source_timestamp"),
+    OUT_OF_ORDER("out_of_order_source_timestamp"),
+    STALE_SOURCE("stale_source_measurement"),
+    FUTURE_SOURCE("future_source_measurement"),
+}
+
+internal fun isFusedSourceMeasurementStale(
+    sourceMeasurementAtElapsedMs: Long,
+    callbackArrivalAtElapsedMs: Long,
+    maxAgeMs: Long = FUSED_ORIENTATION_SAMPLE_STALE_MS,
+): Boolean = callbackArrivalAtElapsedMs >= sourceMeasurementAtElapsedMs + maxAgeMs
+
+internal fun fusedSourceFreshnessRemainingMs(
+    sourceMeasurementAtElapsedMs: Long,
+    nowElapsedMs: Long,
+    maxAgeMs: Long = FUSED_ORIENTATION_SAMPLE_STALE_MS,
+): Long = (sourceMeasurementAtElapsedMs + maxAgeMs - nowElapsedMs).coerceAtLeast(0L)
+
+internal fun isFusedHeadingSampleFresh(
+    sourceMeasurementAtElapsedMs: Long?,
+    nowElapsedMs: Long,
+): Boolean =
+    sourceMeasurementAtElapsedMs != null &&
+        sourceMeasurementAtElapsedMs <= nowElapsedMs &&
+        !isFusedSourceMeasurementStale(
+            sourceMeasurementAtElapsedMs = sourceMeasurementAtElapsedMs,
+            callbackArrivalAtElapsedMs = nowElapsedMs,
+        )
+
+internal fun classifyFusedMeasurementTimestamp(
+    sourceMeasurementAtElapsedMs: Long,
+    previousSourceMeasurementAtElapsedMs: Long,
+    callbackArrivalAtElapsedMs: Long? = null,
+): FusedMeasurementOrder {
+    if (
+        callbackArrivalAtElapsedMs != null &&
+        sourceMeasurementAtElapsedMs > callbackArrivalAtElapsedMs
+    ) {
+        return FusedMeasurementOrder.FUTURE_SOURCE
+    }
+    val timestampOrder =
+        when {
+            previousSourceMeasurementAtElapsedMs <= 0L -> FusedMeasurementOrder.ACCEPTED
+            sourceMeasurementAtElapsedMs == previousSourceMeasurementAtElapsedMs ->
+                FusedMeasurementOrder.DUPLICATE
+            sourceMeasurementAtElapsedMs < previousSourceMeasurementAtElapsedMs ->
+                FusedMeasurementOrder.OUT_OF_ORDER
+            else -> FusedMeasurementOrder.ACCEPTED
+        }
+    return when (timestampOrder) {
+        FusedMeasurementOrder.ACCEPTED ->
+            if (
+                callbackArrivalAtElapsedMs != null &&
+                isFusedSourceMeasurementStale(
+                    sourceMeasurementAtElapsedMs = sourceMeasurementAtElapsedMs,
+                    callbackArrivalAtElapsedMs = callbackArrivalAtElapsedMs,
+                )
+            ) {
+                FusedMeasurementOrder.STALE_SOURCE
+            } else {
+                timestampOrder
+            }
+        else -> timestampOrder
+    }
+}
 
 internal fun computeFusedUnusableHeadingUpdate(
     nowElapsedMs: Long,
@@ -1431,7 +1789,7 @@ private const val FUSED_ORIENTATION_HIGH_POWER_SAMPLING_MICROS = 20_000L // 50 H
 private const val FUSED_ORIENTATION_LOW_POWER_SAMPLING_MICROS = 200_000L // 5 Hz
 private const val NANOS_PER_MILLISECOND = 1_000_000L
 private const val FUSED_INVALID_HEADING_ERROR_DEG = 180f
-private const val FUSED_ORIENTATION_SAMPLE_STALE_MS = 1_500L
+internal const val FUSED_ORIENTATION_SAMPLE_STALE_MS = 1_500L
 private const val FUSED_STALE_RECOVERY_HEALTHY_RESET_MS = 5_000L
 private const val FUSED_PERF_LOG_WINDOW_MS = 5_000L
 private const val FUSED_NORMAL_PUBLISH_MIN_INTERVAL_MS = 40L // 25 Hz

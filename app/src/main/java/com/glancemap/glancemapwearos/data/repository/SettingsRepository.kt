@@ -27,6 +27,8 @@ interface SettingsRepository {
         const val TIME_FORMAT_24_HOUR = "24_HOUR"
         const val TIME_FORMAT_12_HOUR = "12_HOUR"
 
+        const val DEFAULT_BACK_BUTTON_CLOSES_APP = false
+
         const val DEFAULT_GPS_INTERVAL_MS = 3000L
         const val DEFAULT_AMBIENT_GPS_INTERVAL_MS = 60_000L
         const val DIAGNOSTICS_CAPTURE_MODE_FULL = "FULL"
@@ -50,7 +52,11 @@ interface SettingsRepository {
         const val RECORDING_AUTO_PAUSE_OFF = "OFF"
         const val RECORDING_AUTO_PAUSE_BIKE_ONLY = "BIKE_ONLY"
         const val RECORDING_AUTO_PAUSE_ALWAYS = "ALWAYS"
-        const val DEFAULT_RECORDING_AUTO_PAUSE_MODE = RECORDING_AUTO_PAUSE_ALWAYS
+        const val DEFAULT_RECORDING_AUTO_PAUSE_MODE = RECORDING_AUTO_PAUSE_OFF
+        const val DEFAULT_KEEP_APP_OPEN = true
+        const val MAP_FOCUS_AUTO_DELAY_DEFAULT_SECONDS = 5
+        const val MAP_FOCUS_AUTO_DELAY_MIN_SECONDS = 1
+        const val MAP_FOCUS_AUTO_DELAY_MAX_SECONDS = 20
         const val RECORDING_TRACK_SMOOTHING_OFF = "OFF"
         const val RECORDING_TRACK_SMOOTHING_ADAPTIVE = "ADAPTIVE"
         const val RECORDING_TRACK_SMOOTHING_STRONG = "STRONG"
@@ -179,6 +185,11 @@ interface SettingsRepository {
         const val ZOOM_BUTTONS_HIDE_BOTH = "HIDE_BOTH"
         const val ZOOM_BUTTONS_HIDE_PLUS = "HIDE_PLUS"
 
+        const val MAP_LABEL_SIZE_SMALL = "SMALL"
+        const val MAP_LABEL_SIZE_DEFAULT = "DEFAULT"
+        const val MAP_LABEL_SIZE_LARGE = "LARGE"
+        const val MAP_LABEL_SIZE_EXTRA_LARGE = "EXTRA_LARGE"
+
         const val NORTH_REFERENCE_TRUE = "TRUE"
         const val NORTH_REFERENCE_MAGNETIC = "MAGNETIC"
         const val COMPASS_SETTINGS_MODE_AUTOMATIC = "AUTOMATIC"
@@ -204,6 +215,8 @@ interface SettingsRepository {
         const val DEFAULT_TURN_BY_TURN_TURN_ALERTS_MODE = TURN_BY_TURN_TURN_ALERTS_ALL
         const val DEFAULT_TURN_BY_TURN_VOICE_GUIDANCE_ENABLED = true
         const val DEFAULT_TURN_BY_TURN_COMPACT_POPUP_ENABLED = true
+        const val DEFAULT_TURN_BY_TURN_MAP_PROGRESS_ENABLED = false
+        const val DEFAULT_TURN_BY_TURN_ELEVATION_PROGRESS_RING_ENABLED = true
         const val DEFAULT_TURN_BY_TURN_OFF_ROUTE_ALERT_THRESHOLD_METERS = 40
         const val DEFAULT_TURN_BY_TURN_OFF_ROUTE_REPEAT_SECONDS = 60
         const val DEFAULT_TURN_BY_TURN_GPS_INTERVAL_SECONDS = 3
@@ -306,6 +319,7 @@ interface SettingsRepository {
         const val POI_ICON_SIZE_DEFAULT_PX = POI_ICON_SIZE_MEDIUM_PX
         const val POI_MARKER_STYLE_BADGE = "BADGE"
         const val POI_MARKER_STYLE_THEME_ICON = "THEME_ICON"
+        const val DEFAULT_POI_MAP_LONG_PRESS_ACTIONS_ENABLED = false
 
         const val POI_POPUP_TIMEOUT_DEFAULT_SECONDS = 5
         const val POI_POPUP_TIMEOUT_MIN_SECONDS = 1
@@ -314,6 +328,7 @@ interface SettingsRepository {
         const val DEFAULT_MAP_ZOOM_DEFAULT_SCALE_METERS = 200
         const val DEFAULT_MAP_ZOOM_MIN_SCALE_METERS = 200_000
         const val DEFAULT_MAP_ZOOM_MAX_SCALE_METERS = 20
+        const val DEFAULT_MAP_PINCH_ZOOM_ENABLED = false
     }
 
     val gpsInterval: Flow<Long>
@@ -325,6 +340,10 @@ interface SettingsRepository {
     suspend fun setWatchGpsOnly(isOnly: Boolean)
 
     val gpsInAmbientMode: Flow<Boolean>
+
+    val wristRaiseWakeEnabled: Flow<Boolean>
+
+    suspend fun setWristRaiseWakeEnabled(enabled: Boolean)
 
     val gpsDebugTelemetry: Flow<Boolean>
 
@@ -349,10 +368,6 @@ interface SettingsRepository {
     val recordingSampleIntervalSeconds: Flow<Int>
 
     suspend fun setRecordingSampleIntervalSeconds(seconds: Int)
-
-    val dynamicGpsInterval: Flow<Boolean>
-
-    suspend fun setDynamicGpsInterval(enabled: Boolean)
 
     /** The last fixed REC screen-on cadence, retained while GPS is off. */
     val recordingScreenOnFixedGpsIntervalSeconds: Flow<Int>
@@ -382,6 +397,14 @@ interface SettingsRepository {
 
     suspend fun setRecordingProgressVibrationTimeMinutes(timeMinutes: Int)
 
+    val recordingElevationSource: Flow<String>
+
+    suspend fun setRecordingElevationSource(source: String)
+
+    val recordingHeartRateSource: Flow<String>
+
+    suspend fun setRecordingHeartRateSource(source: String)
+
     val heartRateAlertSettings: Flow<HeartRateAlertSettings>
 
     suspend fun setHeartRateAlertHighEnabled(enabled: Boolean)
@@ -391,14 +414,6 @@ interface SettingsRepository {
     suspend fun setHeartRateAlertLowEnabled(enabled: Boolean)
 
     suspend fun setHeartRateAlertLowBpm(lowBpm: Int)
-
-    val recordingElevationSource: Flow<String>
-
-    suspend fun setRecordingElevationSource(source: String)
-
-    val recordingHeartRateSource: Flow<String>
-
-    suspend fun setRecordingHeartRateSource(source: String)
 
     val recordingCadenceSource: Flow<String>
 
@@ -497,6 +512,14 @@ interface SettingsRepository {
 
     suspend fun setTurnByTurnCompactPopupEnabled(enabled: Boolean)
 
+    val turnByTurnMapProgressEnabled: Flow<Boolean>
+
+    suspend fun setTurnByTurnMapProgressEnabled(enabled: Boolean)
+
+    val turnByTurnElevationProgressRingEnabled: Flow<Boolean>
+
+    suspend fun setTurnByTurnElevationProgressRingEnabled(enabled: Boolean)
+
     val turnByTurnOffRouteAlertThresholdMeters: Flow<Int>
 
     suspend fun setTurnByTurnOffRouteAlertThresholdMeters(thresholdMeters: Int)
@@ -578,6 +601,10 @@ interface SettingsRepository {
 
     suspend fun setMapZoomButtonsMode(mode: String)
 
+    val mapLabelSize: Flow<String>
+
+    suspend fun setMapLabelSize(size: String)
+
     val gpsAccuracyCircleEnabled: Flow<Boolean>
 
     suspend fun setGpsAccuracyCircleEnabled(enabled: Boolean)
@@ -627,6 +654,10 @@ interface SettingsRepository {
 
     suspend fun setNavigationMarkerAnchorMode(mode: String)
 
+    val terrain3dEnabled: Flow<Boolean>
+
+    suspend fun setTerrain3dEnabled(enabled: Boolean)
+
     val liveElevation: Flow<Boolean>
 
     suspend fun setLiveElevation(enabled: Boolean)
@@ -646,6 +677,10 @@ interface SettingsRepository {
     val crownZoomEnabled: Flow<Boolean>
 
     suspend fun setCrownZoomEnabled(enabled: Boolean)
+
+    val mapPinchZoomEnabled: Flow<Boolean>
+
+    suspend fun setMapPinchZoomEnabled(enabled: Boolean)
 
     val crownZoomInverted: Flow<Boolean>
 
@@ -692,6 +727,10 @@ interface SettingsRepository {
     val keepAppOpenTipShown: Flow<Boolean>
 
     suspend fun setKeepAppOpenTipShown(shown: Boolean)
+
+    val missingMapPromptDisabled: Flow<Boolean>
+
+    suspend fun setMissingMapPromptDisabled(disabled: Boolean)
 
     val compassMode: Flow<Boolean>
 
@@ -789,6 +828,25 @@ interface SettingsRepository {
 
     suspend fun setBackButtonExitsNavigation(enabled: Boolean)
 
+    val mapFocusVisibleControls: Flow<Set<MapFocusControl>>
+
+    val mapFocusAutoEnabled: Flow<Boolean>
+
+    suspend fun setMapFocusAutoEnabled(enabled: Boolean)
+
+    val mapFocusAutoDelaySeconds: Flow<Int>
+
+    suspend fun setMapFocusAutoDelaySeconds(seconds: Int)
+
+    suspend fun setMapFocusControlVisible(
+        control: MapFocusControl,
+        visible: Boolean,
+    )
+
+    val backButtonClosesApp: Flow<Boolean>
+
+    suspend fun setBackButtonClosesApp(enabled: Boolean)
+
     val poiIconSizePx: Flow<Int>
 
     suspend fun setPoiIconSizePx(sizePx: Int)
@@ -800,6 +858,10 @@ interface SettingsRepository {
     val poiTapToCenterEnabled: Flow<Boolean>
 
     suspend fun setPoiTapToCenterEnabled(enabled: Boolean)
+
+    val poiMapLongPressActionsEnabled: Flow<Boolean>
+
+    suspend fun setPoiMapLongPressActionsEnabled(enabled: Boolean)
 
     val linkGpxWaypointPoiFolders: Flow<Boolean>
 

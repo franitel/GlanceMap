@@ -3,7 +3,7 @@ package com.glancemap.glancemapwearos.core.service.location.config
 import kotlin.math.abs
 
 internal const val NOTIFICATION_ID = 1
-internal const val CHANNEL_ID = "LocationServiceChannel2"
+internal const val CHANNEL_ID = "LocationServiceChannel"
 internal const val TELEMETRY_TAG = "LocTelemetry"
 internal const val TELEMETRY_SUMMARY_INTERVAL_MS = 15_000L
 internal const val ENERGY_SAMPLE_INTERVAL_MS = 60_000L
@@ -26,8 +26,8 @@ internal const val AUTO_PAUSE_PROLONGED_AFTER_MS = 60_000L
 internal const val AUTO_PAUSE_MIN_DISTANCE_M = 5f
 internal const val SCREEN_OFF_RECORDING_MAX_BATCH_DELAY_MS = 15_000L
 
-internal const val HIGH_ACCURACY_BURST_DURATION = 30_000L
-internal const val HIGH_ACCURACY_BURST_INITIAL_DURATION = 10_000L
+internal const val HIGH_ACCURACY_BURST_DURATION = 8_000L
+internal const val HIGH_ACCURACY_BURST_INITIAL_DURATION = 4_000L
 internal const val HIGH_ACCURACY_BURST_INTERVAL = 1_000L
 internal const val HIGH_ACCURACY_BURST_EARLY_STOP_ACCURACY_M = 20f
 internal const val WAKE_BURST_START_DEBOUNCE_MS = 350L
@@ -49,10 +49,21 @@ internal const val WATCH_GPS_ACCURACY_FLOOR_M = 125f
 internal const val WATCH_GPS_ACCURACY_FLOOR_TOLERANCE_M = 3f
 internal const val WATCH_GPS_EFFECTIVE_ACCURACY_M = 18f
 
+// A placeholder accuracy is not a measurement, so it is accepted above the normal limits up to
+// this ceiling; a larger value is treated as a real coarse fix and still dropped.
+internal const val WATCH_GPS_FLOOR_MAX_ACCEPTED_ACCURACY_M = 250f
+
+/**
+ * True for a placeholder accuracy from the watch GNSS chip: the known OnePlus 125 m value, or a
+ * value [WatchGpsConstantAccuracy] learned because the chip repeated it unchanged.
+ */
 internal fun isKnownWatchGpsAccuracyFloor(accuracyMeters: Float?): Boolean =
     accuracyMeters?.let { accuracy ->
         accuracy.isFinite() &&
-            abs(accuracy - WATCH_GPS_ACCURACY_FLOOR_M) <= WATCH_GPS_ACCURACY_FLOOR_TOLERANCE_M
+            (
+                abs(accuracy - WATCH_GPS_ACCURACY_FLOOR_M) <= WATCH_GPS_ACCURACY_FLOOR_TOLERANCE_M ||
+                    WatchGpsConstantAccuracy.matches(accuracy)
+            )
     } == true
 
 internal fun resolveEffectiveWatchGpsAccuracyMeters(

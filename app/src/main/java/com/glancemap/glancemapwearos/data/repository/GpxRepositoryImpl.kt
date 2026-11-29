@@ -2,6 +2,7 @@ package com.glancemap.glancemapwearos.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
 import com.glancemap.glancemapwearos.data.repository.internal.AtomicStreamWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -14,10 +15,7 @@ import java.io.InputStream
 class GpxRepositoryImpl(
     private val context: Context,
 ) {
-    private val gpxDir by lazy {
-        context.getExternalFilesDir("gpx")
-            ?: context.getDir("gpx", Context.MODE_PRIVATE)
-    }
+    private val gpxDir by lazy { WatchStorageDirs.gpxDir(context) }
 
     private val prefs: SharedPreferences by lazy {
         context.getSharedPreferences("gpx_metadata", Context.MODE_PRIVATE)
@@ -37,15 +35,20 @@ class GpxRepositoryImpl(
                 ?: emptyList()
         }
 
+    @Suppress("LongParameterList")
     suspend fun saveGpxFileAtomic(
         fileName: String,
         inputStream: InputStream,
         onProgress: (bytesCopied: Long) -> Unit,
         expectedSize: Long? = null,
         resumeOffset: Long = 0L,
+        diagnosticContext: String? = null,
+        expectedSha256: String? = null,
+        keepPartialOnCancel: Boolean = true,
+        keepPartialOnFailure: Boolean = true,
     ): String? =
         withContext(Dispatchers.IO) {
-            val exp = expectedSize?.takeIf { it > 0L }
+            val exp = expectedSize?.takeIf { it >= 0L }
 
             val options =
                 AtomicStreamWriter.Options(
@@ -55,10 +58,12 @@ class GpxRepositoryImpl(
                     failIfExists = false,
                     expectedSize = exp,
                     requireExactSize = (exp != null),
+                    expectedSha256 = expectedSha256,
                     resumeOffset = resumeOffset.coerceAtLeast(0L),
-                    keepPartialOnCancel = true, // keep .part on pause
-                    keepPartialOnFailure = true, // keep .part on recoverable IO failure
+                    keepPartialOnCancel = keepPartialOnCancel,
+                    keepPartialOnFailure = keepPartialOnFailure,
                     computeSha256 = true,
+                    diagnosticContext = diagnosticContext,
                 )
 
             val result =

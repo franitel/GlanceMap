@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.gpx.GpxElevationFilterDefaults
@@ -26,6 +27,10 @@ import kotlin.math.roundToInt
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 private const val RECORDING_DASHBOARD_SLOT_SEPARATOR = ","
+
+internal val TERRAIN_3D_ENABLED = booleanPreferencesKey("terrain_3d_enabled")
+
+internal fun Preferences.terrain3dEnabled(): Boolean = this[TERRAIN_3D_ENABLED] ?: false
 
 internal fun Preferences.mapZoomScaleMeters(
     scaleKey: Preferences.Key<Int>,
@@ -49,6 +54,16 @@ private fun legacyZoomScaleMeters(zoom: Int): Int =
         viewportWidthPx = MAP_ZOOM_REPRESENTATIVE_VIEWPORT_WIDTH_PX,
         latitudeDegrees = MAP_ZOOM_REPRESENTATIVE_LATITUDE_DEGREES,
     ).roundToInt()
+
+internal fun sanitizeMapLabelSize(size: String?): String =
+    when (size) {
+        SettingsRepository.MAP_LABEL_SIZE_SMALL,
+        SettingsRepository.MAP_LABEL_SIZE_DEFAULT,
+        SettingsRepository.MAP_LABEL_SIZE_LARGE,
+        SettingsRepository.MAP_LABEL_SIZE_EXTRA_LARGE,
+        -> size
+        else -> SettingsRepository.MAP_LABEL_SIZE_DEFAULT
+    }
 
 class SettingsRepositoryImpl private constructor(
     private val context: Context,
@@ -77,13 +92,13 @@ class SettingsRepositoryImpl private constructor(
         val AMBIENT_GPS_INTERVAL = longPreferencesKey("ambient_gps_interval")
         val WATCH_GPS_ONLY = booleanPreferencesKey("watch_gps_only")
         val GPS_IN_AMBIENT_MODE = booleanPreferencesKey("gps_in_ambient_mode")
+        val WRIST_RAISE_WAKE = booleanPreferencesKey("wrist_raise_wake")
         val GPS_DEBUG_TELEMETRY = booleanPreferencesKey("gps_debug_telemetry")
         val DIAGNOSTICS_CAPTURE_MODE = stringPreferencesKey("diagnostics_capture_mode")
         val GPS_PASSIVE_LOCATION_EXPERIMENT = booleanPreferencesKey("gps_passive_location_experiment")
         val GPS_DEBUG_TELEMETRY_POPUP_ENABLED = booleanPreferencesKey("gps_debug_telemetry_popup_enabled")
         val GPS_USAGE_PROFILE = stringPreferencesKey("gps_usage_profile")
         val RECORDING_SAMPLE_INTERVAL_SECONDS = intPreferencesKey("recording_sample_interval_seconds")
-        val DYNAMIC_GPS_INTERVAL = booleanPreferencesKey("dynamic_gps_interval")
         val RECORDING_SCREEN_ON_FIXED_GPS_INTERVAL_SECONDS =
             intPreferencesKey("recording_screen_on_fixed_gps_interval_seconds")
         val RECORDING_SCREEN_OFF_SAMPLE_INTERVAL_SECONDS =
@@ -145,6 +160,10 @@ class SettingsRepositoryImpl private constructor(
             booleanPreferencesKey("turn_by_turn_off_route_alerts_enabled")
         val TURN_BY_TURN_COMPACT_POPUP_ENABLED =
             booleanPreferencesKey("turn_by_turn_compact_popup_enabled")
+        val TURN_BY_TURN_MAP_PROGRESS_ENABLED =
+            booleanPreferencesKey("turn_by_turn_map_progress_enabled")
+        val TURN_BY_TURN_ELEVATION_PROGRESS_RING_ENABLED =
+            booleanPreferencesKey("turn_by_turn_elevation_progress_ring_enabled")
         val TURN_BY_TURN_OFF_ROUTE_ALERT_THRESHOLD_METERS =
             intPreferencesKey("turn_by_turn_off_route_alert_threshold_meters")
         val TURN_BY_TURN_OFF_ROUTE_REPEAT_SECONDS =
@@ -173,6 +192,7 @@ class SettingsRepositoryImpl private constructor(
         val SHOW_TIME_IN_NAVIGATE = booleanPreferencesKey("show_time_in_navigate")
         val NAVIGATE_TIME_FORMAT = stringPreferencesKey("navigate_time_format")
         val MAP_ZOOM_BUTTONS_MODE = stringPreferencesKey("map_zoom_buttons_mode")
+        val MAP_LABEL_SIZE = stringPreferencesKey("map_label_size")
         val GPS_ACCURACY_CIRCLE_ENABLED = booleanPreferencesKey("gps_accuracy_circle_enabled")
         val MAP_ZOOM_DEFAULT = intPreferencesKey("map_zoom_default")
         val MAP_ZOOM_MIN = intPreferencesKey("map_zoom_min")
@@ -194,6 +214,7 @@ class SettingsRepositoryImpl private constructor(
         val OFFLINE_MODE = booleanPreferencesKey("offline_mode")
         val DEM_SOURCE = stringPreferencesKey("dem_source")
         val CROWN_ZOOM_ENABLED = booleanPreferencesKey("crown_zoom_enabled")
+        val MAP_PINCH_ZOOM_ENABLED = booleanPreferencesKey("map_pinch_zoom_enabled")
         val CROWN_ZOOM_INVERTED = booleanPreferencesKey("crown_zoom_inverted")
         val GPX_TRACK_COLOR = intPreferencesKey("gpx_track_color")
         val GPX_TRACK_COLOR_MODE = stringPreferencesKey("gpx_track_color_mode")
@@ -206,6 +227,7 @@ class SettingsRepositoryImpl private constructor(
         val SELECTED_MAP_PATH = stringPreferencesKey("selected_map_path")
         val KEEP_APP_OPEN = booleanPreferencesKey("keep_app_open")
         val KEEP_APP_OPEN_TIP_SHOWN = booleanPreferencesKey("keep_app_open_tip_shown")
+        val MISSING_MAP_PROMPT_DISABLED = booleanPreferencesKey("missing_map_prompt_disabled")
         val COMPASS_MODE = booleanPreferencesKey("compass_mode")
         val GPX_LAST_VISITED_LIST_PAGE = stringPreferencesKey("gpx_last_visited_list_page")
         val GPX_INSPECTION_ENABLED = booleanPreferencesKey("gpx_inspection_enabled")
@@ -237,9 +259,14 @@ class SettingsRepositoryImpl private constructor(
         val GPX_TOOL_HIKE_CONSIDER_FOREST = booleanPreferencesKey("gpx_tool_hike_consider_forest")
         val IS_METRIC = booleanPreferencesKey("is_metric")
         val BACK_BUTTON_EXITS_NAVIGATION = booleanPreferencesKey("back_button_exits_navigation")
+        val BACK_BUTTON_CLOSES_APP = booleanPreferencesKey("back_button_closes_app")
+        val MAP_FOCUS_VISIBLE_CONTROLS = stringSetPreferencesKey("map_focus_visible_controls")
+        val MAP_FOCUS_AUTO_ENABLED = booleanPreferencesKey("map_focus_auto_enabled")
+        val MAP_FOCUS_AUTO_DELAY_SECONDS = intPreferencesKey("map_focus_auto_delay_seconds")
         val POI_ICON_SIZE_PX = intPreferencesKey("poi_icon_size_px")
         val POI_MARKER_STYLE = stringPreferencesKey("poi_marker_style")
         val POI_TAP_TO_CENTER_ENABLED = booleanPreferencesKey("poi_tap_to_center_enabled")
+        val POI_MAP_LONG_PRESS_ACTIONS_ENABLED = booleanPreferencesKey("poi_map_long_press_actions_enabled")
         val LINK_GPX_WAYPOINT_POI_FOLDERS = booleanPreferencesKey("link_gpx_waypoint_poi_folders")
         val POI_POPUP_TIMEOUT_SECONDS = intPreferencesKey("poi_popup_timeout_seconds")
         val POI_POPUP_MANUAL_CLOSE_ONLY = booleanPreferencesKey("poi_popup_manual_close_only")
@@ -256,9 +283,19 @@ class SettingsRepositoryImpl private constructor(
         context.dataStore.edit { it[PrefKeys.WATCH_GPS_ONLY] = isOnly }
     }
 
-    // Fixed product choice: screen-off GPS is disabled by default and only feature-specific
-    // overrides, such as active REC or TBT screen-off guidance, may keep GPS running.
-    override val gpsInAmbientMode: Flow<Boolean> = flowOf(false)
+    // GPS keeps running in ambient mode so a startup fix is acquired even after the
+    // screen dims (critical on watches that enter ambient/off quickly, e.g. Galaxy Watch4).
+    override val gpsInAmbientMode: Flow<Boolean> =
+        context.dataStore.data.map { it[PrefKeys.GPS_IN_AMBIENT_MODE] ?: true }
+
+    // When enabled, waking the screen by raising the wrist while recording
+    // shows the latest GlanceMap track/dashboard.
+    override val wristRaiseWakeEnabled: Flow<Boolean> =
+        context.dataStore.data.map { it[PrefKeys.WRIST_RAISE_WAKE] ?: false }
+
+    override suspend fun setWristRaiseWakeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.WRIST_RAISE_WAKE] = enabled }
+    }
 
     override val gpsDebugTelemetry: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.GPS_DEBUG_TELEMETRY] ?: false }
 
@@ -374,17 +411,6 @@ class SettingsRepositoryImpl private constructor(
             it[PrefKeys.RECORDING_SAMPLE_INTERVAL_SECONDS] = sanitized
             it[PrefKeys.RECORDING_SCREEN_ON_FIXED_GPS_INTERVAL_SECONDS] =
                 if (sanitized > 0) sanitized else rememberedFixedSeconds
-        }
-    }
-
-    override val dynamicGpsInterval: Flow<Boolean> =
-        context.dataStore.data.map {
-            it[PrefKeys.DYNAMIC_GPS_INTERVAL] ?: true
-        }
-
-    override suspend fun setDynamicGpsInterval(enabled: Boolean) {
-        context.dataStore.edit {
-            it[PrefKeys.DYNAMIC_GPS_INTERVAL] = enabled
         }
     }
 
@@ -930,6 +956,26 @@ class SettingsRepositoryImpl private constructor(
         context.dataStore.edit { it[PrefKeys.TURN_BY_TURN_COMPACT_POPUP_ENABLED] = enabled }
     }
 
+    override val turnByTurnMapProgressEnabled: Flow<Boolean> =
+        context.dataStore.data.map {
+            it[PrefKeys.TURN_BY_TURN_MAP_PROGRESS_ENABLED]
+                ?: SettingsRepository.DEFAULT_TURN_BY_TURN_MAP_PROGRESS_ENABLED
+        }
+
+    override suspend fun setTurnByTurnMapProgressEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.TURN_BY_TURN_MAP_PROGRESS_ENABLED] = enabled }
+    }
+
+    override val turnByTurnElevationProgressRingEnabled: Flow<Boolean> =
+        context.dataStore.data.map {
+            it[PrefKeys.TURN_BY_TURN_ELEVATION_PROGRESS_RING_ENABLED]
+                ?: SettingsRepository.DEFAULT_TURN_BY_TURN_ELEVATION_PROGRESS_RING_ENABLED
+        }
+
+    override suspend fun setTurnByTurnElevationProgressRingEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.TURN_BY_TURN_ELEVATION_PROGRESS_RING_ENABLED] = enabled }
+    }
+
     override val turnByTurnOffRouteAlertThresholdMeters: Flow<Int> =
         context.dataStore.data.map {
             it[PrefKeys.TURN_BY_TURN_OFF_ROUTE_ALERT_THRESHOLD_METERS]
@@ -1134,7 +1180,7 @@ class SettingsRepositoryImpl private constructor(
                 if (behavior in allowedTurnByTurnRouteStartBehaviors) {
                     behavior
                 } else {
-                    SettingsRepository.TURN_BY_TURN_ROUTE_START_GO_TO_START
+                    SettingsRepository.TURN_BY_TURN_ROUTE_START_NEAREST_POINT
                 }
         }
     }
@@ -1284,6 +1330,17 @@ class SettingsRepositoryImpl private constructor(
         context.dataStore.edit {
             it[PrefKeys.MAP_ZOOM_BUTTONS_MODE] =
                 if (mode in allowedZoomButtonModes) mode else SettingsRepository.ZOOM_BUTTONS_BOTH
+        }
+    }
+
+    override val mapLabelSize: Flow<String> =
+        context.dataStore.data.map { preferences ->
+            sanitizeMapLabelSize(preferences[PrefKeys.MAP_LABEL_SIZE])
+        }
+
+    override suspend fun setMapLabelSize(size: String) {
+        context.dataStore.edit {
+            it[PrefKeys.MAP_LABEL_SIZE] = sanitizeMapLabelSize(size)
         }
     }
 
@@ -1481,6 +1538,12 @@ class SettingsRepositoryImpl private constructor(
         }
     }
 
+    override val terrain3dEnabled: Flow<Boolean> = context.dataStore.data.map { it.terrain3dEnabled() }
+
+    override suspend fun setTerrain3dEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[TERRAIN_3D_ENABLED] = enabled }
+    }
+
     override val liveElevation: Flow<Boolean> =
         context.dataStore.data.map {
             it[PrefKeys.LIVE_ELEVATION] ?: false
@@ -1521,6 +1584,15 @@ class SettingsRepositoryImpl private constructor(
 
     override suspend fun setCrownZoomEnabled(enabled: Boolean) {
         context.dataStore.edit { it[PrefKeys.CROWN_ZOOM_ENABLED] = enabled }
+    }
+
+    override val mapPinchZoomEnabled: Flow<Boolean> =
+        context.dataStore.data.map {
+            it[PrefKeys.MAP_PINCH_ZOOM_ENABLED] ?: SettingsRepository.DEFAULT_MAP_PINCH_ZOOM_ENABLED
+        }
+
+    override suspend fun setMapPinchZoomEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.MAP_PINCH_ZOOM_ENABLED] = enabled }
     }
 
     override val crownZoomInverted: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.CROWN_ZOOM_INVERTED] ?: true }
@@ -1610,7 +1682,8 @@ class SettingsRepositoryImpl private constructor(
         }
     }
 
-    override val keepAppOpen: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.KEEP_APP_OPEN] ?: false }
+    override val keepAppOpen: Flow<Boolean> =
+        context.dataStore.data.map { it[PrefKeys.KEEP_APP_OPEN] ?: SettingsRepository.DEFAULT_KEEP_APP_OPEN }
 
     override suspend fun setKeepAppOpen(enabled: Boolean) {
         context.dataStore.edit { it[PrefKeys.KEEP_APP_OPEN] = enabled }
@@ -1623,6 +1696,13 @@ class SettingsRepositoryImpl private constructor(
 
     override suspend fun setKeepAppOpenTipShown(shown: Boolean) {
         context.dataStore.edit { it[PrefKeys.KEEP_APP_OPEN_TIP_SHOWN] = shown }
+    }
+
+    override val missingMapPromptDisabled: Flow<Boolean> =
+        context.dataStore.data.map { it[PrefKeys.MISSING_MAP_PROMPT_DISABLED] ?: false }
+
+    override suspend fun setMissingMapPromptDisabled(disabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.MISSING_MAP_PROMPT_DISABLED] = disabled }
     }
 
     override val compassMode: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.COMPASS_MODE] ?: true }
@@ -1922,6 +2002,55 @@ class SettingsRepositoryImpl private constructor(
         context.dataStore.edit { it[PrefKeys.BACK_BUTTON_EXITS_NAVIGATION] = enabled }
     }
 
+    override val mapFocusVisibleControls: Flow<Set<MapFocusControl>> =
+        context.dataStore.data.map { decodeMapFocusControls(it[PrefKeys.MAP_FOCUS_VISIBLE_CONTROLS]) }
+
+    override val mapFocusAutoEnabled: Flow<Boolean> =
+        context.dataStore.data.map { it[PrefKeys.MAP_FOCUS_AUTO_ENABLED] ?: false }
+
+    override suspend fun setMapFocusAutoEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.MAP_FOCUS_AUTO_ENABLED] = enabled }
+    }
+
+    override val mapFocusAutoDelaySeconds: Flow<Int> =
+        context.dataStore.data.map {
+            (it[PrefKeys.MAP_FOCUS_AUTO_DELAY_SECONDS] ?: SettingsRepository.MAP_FOCUS_AUTO_DELAY_DEFAULT_SECONDS)
+                .coerceIn(
+                    SettingsRepository.MAP_FOCUS_AUTO_DELAY_MIN_SECONDS,
+                    SettingsRepository.MAP_FOCUS_AUTO_DELAY_MAX_SECONDS,
+                )
+        }
+
+    override suspend fun setMapFocusAutoDelaySeconds(seconds: Int) {
+        context.dataStore.edit {
+            it[PrefKeys.MAP_FOCUS_AUTO_DELAY_SECONDS] =
+                seconds.coerceIn(
+                    SettingsRepository.MAP_FOCUS_AUTO_DELAY_MIN_SECONDS,
+                    SettingsRepository.MAP_FOCUS_AUTO_DELAY_MAX_SECONDS,
+                )
+        }
+    }
+
+    override suspend fun setMapFocusControlVisible(
+        control: MapFocusControl,
+        visible: Boolean,
+    ) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[PrefKeys.MAP_FOCUS_VISIBLE_CONTROLS].orEmpty()
+            prefs[PrefKeys.MAP_FOCUS_VISIBLE_CONTROLS] =
+                if (visible) current + control.name else current - control.name
+        }
+    }
+
+    override val backButtonClosesApp: Flow<Boolean> =
+        context.dataStore.data.map {
+            it[PrefKeys.BACK_BUTTON_CLOSES_APP] ?: SettingsRepository.DEFAULT_BACK_BUTTON_CLOSES_APP
+        }
+
+    override suspend fun setBackButtonClosesApp(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.BACK_BUTTON_CLOSES_APP] = enabled }
+    }
+
     override val poiIconSizePx: Flow<Int> =
         context.dataStore.data.map {
             sanitizePoiIconSizePx(it[PrefKeys.POI_ICON_SIZE_PX])
@@ -1952,6 +2081,16 @@ class SettingsRepositoryImpl private constructor(
 
     override suspend fun setPoiTapToCenterEnabled(enabled: Boolean) {
         context.dataStore.edit { it[PrefKeys.POI_TAP_TO_CENTER_ENABLED] = enabled }
+    }
+
+    override val poiMapLongPressActionsEnabled: Flow<Boolean> =
+        context.dataStore.data.map {
+            it[PrefKeys.POI_MAP_LONG_PRESS_ACTIONS_ENABLED]
+                ?: SettingsRepository.DEFAULT_POI_MAP_LONG_PRESS_ACTIONS_ENABLED
+        }
+
+    override suspend fun setPoiMapLongPressActionsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.POI_MAP_LONG_PRESS_ACTIONS_ENABLED] = enabled }
     }
 
     override val linkGpxWaypointPoiFolders: Flow<Boolean> =

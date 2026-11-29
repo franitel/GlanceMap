@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import com.glancemap.glancemapcompanionapp.diagnostics.PhoneTransferDiagnostics
+import com.glancemap.shared.transfer.MapsforgeThemePackage
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,8 @@ class MessageClientStrategy : TransferStrategy {
             awaitIfPaused()
             PhoneTransferDiagnostics.log(
                 "Message",
-                "Transfer start file=${metadata.displayFileName} node=$targetNodeId size=${metadata.totalSize}",
+                "Transfer start ${metadata.diagnosticContext()} " +
+                    "file=${metadata.displayFileName} size=${metadata.totalSize}",
             )
 
             onProgress(0f, "Reading file...")
@@ -86,7 +88,8 @@ class MessageClientStrategy : TransferStrategy {
                         lastSendException = e
                         PhoneTransferDiagnostics.warn(
                             "Message",
-                            "Send attempt $attempt failed file=${metadata.displayFileName} msg=${e.message}",
+                            "Send attempt $attempt ${metadata.diagnosticContext()} " +
+                                "file=${metadata.displayFileName} msg=${e.message}",
                         )
                         if (attempt < MAX_SEND_ATTEMPTS) delay(1000L * attempt)
                     }
@@ -94,16 +97,30 @@ class MessageClientStrategy : TransferStrategy {
                 if (lastSendException != null) {
                     PhoneTransferDiagnostics.error(
                         "Message",
-                        "Send failed after $MAX_SEND_ATTEMPTS attempts file=${metadata.displayFileName}",
+                        "Send failed after $MAX_SEND_ATTEMPTS attempts ${metadata.diagnosticContext()} " +
+                            "file=${metadata.displayFileName}",
                         lastSendException,
                     )
-                    return@withContext TransferResult(false, "Send failed after $MAX_SEND_ATTEMPTS attempts: ${lastSendException.message}")
+                    return@withContext TransferResult(
+                        false,
+                        "Send failed after $MAX_SEND_ATTEMPTS attempts: ${lastSendException.message}",
+                    )
                 }
                 val sendMs = SystemClock.elapsedRealtime() - sendStartMs
                 onProgress(1f, "Sent. Waiting for confirmation...")
 
                 val ackStartMs = SystemClock.elapsedRealtime()
-                val result = withTimeoutOrNull(ACK_TIMEOUT_MS) { ackDeferred.await() }
+                val result =
+                    withTimeoutOrNull(
+                        if (MapsforgeThemePackage.isTransferName(
+                                metadata.safeFileName,
+                            )
+                        ) {
+                            MapsforgeThemePackage.INSTALL_ACK_TIMEOUT_MS
+                        } else {
+                            ACK_TIMEOUT_MS
+                        },
+                    ) { ackDeferred.await() }
                 val ackWaitMs = SystemClock.elapsedRealtime() - ackStartMs
                 Log.d(
                     "MessageClientStrategy",
@@ -112,7 +129,8 @@ class MessageClientStrategy : TransferStrategy {
                 )
                 PhoneTransferDiagnostics.log(
                     "Message",
-                    "Metrics file=${metadata.displayFileName} read=${readMs}ms send=${sendMs}ms ack=${ackWaitMs}ms total=${SystemClock.elapsedRealtime() - totalStartMs}ms",
+                    "Metrics ${metadata.diagnosticContext()} file=${metadata.displayFileName} read=${readMs}ms " +
+                        "send=${sendMs}ms ack=${ackWaitMs}ms total=${SystemClock.elapsedRealtime() - totalStartMs}ms",
                 )
                 return@withContext result ?: TransferResult(true, "Sent, but watch did not confirm save.")
             } catch (e: Exception) {

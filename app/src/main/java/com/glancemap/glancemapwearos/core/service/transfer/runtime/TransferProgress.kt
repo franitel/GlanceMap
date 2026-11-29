@@ -1,5 +1,7 @@
 package com.glancemap.glancemapwearos.core.service.transfer.runtime
+import android.content.res.Resources
 import android.os.SystemClock
+import com.glancemap.glancemapwearos.R
 
 internal class UiUpdateThrottler(
     private val minIntervalMs: Long,
@@ -30,6 +32,7 @@ internal class UiUpdateThrottler(
 
 internal class ProgressTracker(
     private val totalSize: Long,
+    private val resources: Resources,
 ) {
     private var lastTime = 0L
     private var lastBytes = 0L
@@ -45,7 +48,7 @@ internal class ProgressTracker(
         val timeDelta = now - lastTime
         val bytesDelta = bytesCopied - lastBytes
 
-        val speedMBps =
+        val speedMiBps =
             if (timeDelta > 0) {
                 (bytesDelta * 1000f) / (timeDelta * 1024f * 1024f)
             } else {
@@ -55,17 +58,23 @@ internal class ProgressTracker(
         lastTime = now
         lastBytes = bytesCopied
 
-        return baseText(bytesCopied, speedMBps)
+        return baseText(bytesCopied, speedMiBps)
     }
 
     private fun baseText(
         bytesCopied: Long,
-        speedMBps: Float?,
+        speedMiBps: Float?,
     ): String {
-        val mb = bytesCopied / 1_048_576f
+        val mib = bytesCopied / 1_048_576f
         val totalStr =
-            if (totalSize > 0) "/${String.format("%.1f", totalSize / 1_048_576f)} MB" else ""
-        val speedStr = if (speedMBps != null) " (${String.format("%.2f", speedMBps)} MB/s)" else ""
-        return "${String.format("%.1f", mb)}$totalStr$speedStr"
+            if (totalSize >
+                0
+            ) {
+                resources.getString(R.string.download_transfer_total_mib, totalSize / 1_048_576f)
+            } else {
+                ""
+            }
+        val speedStr = speedMiBps?.let { resources.getString(R.string.download_transfer_speed_mib, it) }.orEmpty()
+        return resources.getString(R.string.download_transfer_progress, mib, totalStr, speedStr)
     }
 }

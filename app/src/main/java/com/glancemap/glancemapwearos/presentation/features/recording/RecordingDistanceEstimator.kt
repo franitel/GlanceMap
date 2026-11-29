@@ -23,12 +23,14 @@ internal fun shouldStartRecordingGpsGapSegment(
         if (activityProfile == SettingsRepository.ACTIVITY_PROFILE_BIKE) {
             RecordingGpsGapSegmentPolicy(
                 minimumGapMillis = 30_000L,
+                maximumBridgedGapMillis = 90_000L,
                 baseAllowanceMeters = 80.0,
                 maximumAllowanceMeters = 150.0,
             )
         } else {
             RecordingGpsGapSegmentPolicy(
                 minimumGapMillis = 60_000L,
+                maximumBridgedGapMillis = 180_000L,
                 baseAllowanceMeters = 40.0,
                 maximumAllowanceMeters = 80.0,
             )
@@ -43,11 +45,66 @@ internal fun shouldStartRecordingGpsGapSegment(
         } else {
             profile.baseAllowanceMeters
         }
-    return haversineMeters(previous.latLong, current.latLong) > allowanceMeters
+    val displacementMeters = haversineMeters(previous.latLong, current.latLong)
+    if (displacementMeters <= allowanceMeters) return false
+    if (gapMillis > profile.maximumBridgedGapMillis) return true
+    return !isPlausibleGapProgress(previous, current, displacementMeters, gapMillis, activityProfile)
+}
+
+/**
+ * A moderate gap whose straight-line progress fits the movement before and after it stays one
+ * continuous track, as other trackers draw it. This reuses the live distance recovery cap, so a
+ * bridged gap adds the same distance live and in the saved track.
+ */
+private fun isPlausibleGapProgress(
+    previous: RecordedTracePoint,
+    current: RecordedTracePoint,
+    displacementMeters: Double,
+    gapMillis: Long,
+    activityProfile: String,
+): Boolean {
+    val elapsedMillis = (current.timeMillis - previous.timeMillis).takeIf { it > 0L } ?: gapMillis
+    // Live distance sees the filter accuracy, so a fixed 125 m watch-GPS value is not widened here.
+    return !estimateRecordingDistanceDelta(
+        RecordingDistanceInput(
+            geometricDeltaMeters = displacementMeters,
+            previous = previous.copy(accuracyMeters = previous.effectiveAccuracyMeters),
+            current = current.copy(accuracyMeters = current.effectiveAccuracyMeters),
+            elapsedSincePreviousMs = elapsedMillis,
+            activityProfile = activityProfile,
+            isContinuityRecovery = true,
+        ),
+    ).capped
+}
+
+/**
+ * Distance counted across a GPS-gap segment boundary, live and in the saved track: the straight
+ * line between the last point before and the first point after the gap, capped by the same
+ * believable-speed rule as live distance. Uses effective accuracy, like live distance.
+ */
+internal fun recordingGpsGapDistanceMeters(
+    previous: RecordedTracePoint,
+    current: RecordedTracePoint,
+    activityProfile: String,
+): Double {
+    val straightMeters = haversineMeters(previous.latLong, current.latLong)
+    val elapsedMillis = current.timeMillis - previous.timeMillis
+    if (!straightMeters.isFinite() || elapsedMillis <= 0L) return 0.0
+    return estimateRecordingDistanceDelta(
+        RecordingDistanceInput(
+            geometricDeltaMeters = straightMeters,
+            previous = previous.copy(accuracyMeters = previous.effectiveAccuracyMeters),
+            current = current.copy(accuracyMeters = current.effectiveAccuracyMeters),
+            elapsedSincePreviousMs = elapsedMillis,
+            activityProfile = activityProfile,
+            isContinuityRecovery = true,
+        ),
+    ).distanceMeters.coerceAtLeast(0.0)
 }
 
 private data class RecordingGpsGapSegmentPolicy(
     val minimumGapMillis: Long,
+    val maximumBridgedGapMillis: Long,
     val baseAllowanceMeters: Double,
     val maximumAllowanceMeters: Double,
 )
@@ -143,6 +200,86 @@ internal data class RecordingDistanceEstimate(
     val capped: Boolean,
     val maximumTrustedMeters: Double? = null,
 )
+
+internal class RecordingDistanceDiagnostics {
+    var diagnosticsScope: String = RECORDING_DISTANCE_DIAGNOSTICS_SCOPE_FULL_SESSION
+        private set
+    var watchGpsRawGeometryMeters: Double = 0.0
+        private set
+    var continuityCappedMeters: Double = 0.0
+        private set
+    var continuityCapCount: Int = 0
+        private set
+    var continuityRecoverySegmentCount: Int = 0
+        private set
+
+    fun record(
+        segment: RecordingWatchGpsDistanceSegment,
+        estimate: RecordingDistanceEstimate,
+    ) {
+        watchGpsRawGeometryMeters += segment.geometricDeltaMeters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        if (segment.isContinuityRecovery) {
+            continuityRecoverySegmentCount += 1
+        }
+        if (estimate.capped) {
+            continuityCapCount += 1
+            continuityCappedMeters +=
+                (segment.geometricDeltaMeters - estimate.distanceMeters)
+                    .takeIf { it.isFinite() && it >= 0.0 }
+                    ?: 0.0
+        }
+    }
+
+    fun reset() {
+        diagnosticsScope = RECORDING_DISTANCE_DIAGNOSTICS_SCOPE_FULL_SESSION
+        watchGpsRawGeometryMeters = 0.0
+        continuityCappedMeters = 0.0
+        continuityCapCount = 0
+        continuityRecoverySegmentCount = 0
+    }
+
+    fun markPostRecoveryPartial() {
+        diagnosticsScope = RECORDING_DISTANCE_DIAGNOSTICS_SCOPE_POST_RECOVERY_PARTIAL
+    }
+}
+
+internal data class RecordingDistanceComparison(
+    val diagnosticsScope: String,
+    val activityDistanceMeters: Double,
+    val watchGpsRawGeometryMeters: Double,
+    val continuityCappedMeters: Double,
+    val continuityCapCount: Int,
+    val continuityRecoverySegmentCount: Int,
+    val canonicalGeometryMeters: Double,
+    val activityMinusCanonicalMeters: Double,
+    val activityVsCanonicalPercent: Double?,
+)
+
+internal fun buildRecordingDistanceComparison(
+    activityDistanceMeters: Double,
+    diagnostics: RecordingDistanceDiagnostics,
+    canonicalPoints: List<RecordedTracePoint>,
+): RecordingDistanceComparison {
+    val canonicalGeometryMeters = recordingCanonicalPathDistance(canonicalPoints)
+    val activityMinusCanonicalMeters = activityDistanceMeters - canonicalGeometryMeters
+    return RecordingDistanceComparison(
+        diagnosticsScope = diagnostics.diagnosticsScope,
+        activityDistanceMeters = activityDistanceMeters,
+        watchGpsRawGeometryMeters = diagnostics.watchGpsRawGeometryMeters,
+        continuityCappedMeters = diagnostics.continuityCappedMeters,
+        continuityCapCount = diagnostics.continuityCapCount,
+        continuityRecoverySegmentCount = diagnostics.continuityRecoverySegmentCount,
+        canonicalGeometryMeters = canonicalGeometryMeters,
+        activityMinusCanonicalMeters = activityMinusCanonicalMeters,
+        activityVsCanonicalPercent =
+            canonicalGeometryMeters
+                .takeIf { it.isFinite() && it > 0.0 }
+                ?.let { activityMinusCanonicalMeters / it * 100.0 },
+    )
+}
+
+internal const val RECORDING_DISTANCE_DIAGNOSTICS_SCOPE_FULL_SESSION = "full_session"
+internal const val RECORDING_DISTANCE_DIAGNOSTICS_SCOPE_POST_RECOVERY_PARTIAL = "post_recovery_partial"
 
 internal data class RecordingDistanceInput(
     val geometricDeltaMeters: Double,

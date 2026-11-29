@@ -12,7 +12,11 @@ import com.glancemap.glancemapwearos.core.maps.DemSource
 import com.glancemap.glancemapwearos.core.service.diagnostics.BenchmarkTrace
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
 import com.glancemap.glancemapwearos.core.service.diagnostics.MapHotPathDiagnostics
+import com.glancemap.glancemapwearos.core.service.diagnostics.TerrainDiagnostics
+import com.glancemap.glancemapwearos.data.repository.SettingsRepository
+import com.glancemap.glancemapwearos.domain.model.maps.theme.RenderThemeSource
 import com.glancemap.glancemapwearos.domain.model.maps.theme.mapsforge.MapsforgeThemeCatalog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +39,6 @@ import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
-import org.mapsforge.map.model.common.Observer as MapsforgeObserver
 
 internal fun shouldWarmMapStartupTileCache(
     prewarmingEnabled: Boolean,
@@ -43,9 +46,63 @@ internal fun shouldWarmMapStartupTileCache(
     hillshadeEnabled: Boolean,
 ): Boolean = prewarmingEnabled && !skipNextStartupPrewarm && !hillshadeEnabled
 
+internal fun mapLabelTextScale(size: String): Float =
+    when (size) {
+        SettingsRepository.MAP_LABEL_SIZE_SMALL -> 0.80f
+        SettingsRepository.MAP_LABEL_SIZE_LARGE -> 1.50f
+        SettingsRepository.MAP_LABEL_SIZE_EXTRA_LARGE -> 1.75f
+        else -> 1.0f
+    }
+
+internal fun mapRendererLayerTextScale(textScale: Float): Float = textScale.takeIf { it.isFinite() } ?: 1.0f
+
+internal fun shouldRecreateBaseLayerForMapLabelTextScaleChange(
+    previousTextScale: Float,
+    nextTextScale: Float,
+    hasMapPath: Boolean,
+): Boolean = previousTextScale != nextTextScale && hasMapPath
+
+internal fun describeHillshadeConfigurationLifecycle(
+    hasExistingConfiguration: Boolean,
+    signatureUnchanged: Boolean,
+): String =
+    when {
+        signatureUnchanged -> "reuse"
+        hasExistingConfiguration -> "rebuild"
+        else -> "initial"
+    }
+
+internal data class HillshadeLayerTelemetry(
+    val action: String,
+    val retained: Boolean,
+    val replaced: Boolean,
+    val cleared: Boolean,
+)
+
+internal fun describeHillshadeLayerTelemetry(
+    hadExistingLayer: Boolean,
+    created: Boolean,
+    retained: Boolean,
+): HillshadeLayerTelemetry =
+    when {
+        retained && hadExistingLayer ->
+            HillshadeLayerTelemetry("retained", retained = true, replaced = false, cleared = false)
+        created && hadExistingLayer ->
+            HillshadeLayerTelemetry("replaced", retained = false, replaced = true, cleared = false)
+        created -> HillshadeLayerTelemetry("created", retained = false, replaced = false, cleared = false)
+        hadExistingLayer -> HillshadeLayerTelemetry("cleared", retained = false, replaced = false, cleared = true)
+        else -> HillshadeLayerTelemetry("none", retained = false, replaced = false, cleared = false)
+    }
+
+internal fun shouldShowVisibleHillshadeTerrainUnavailable(
+    mapRequiredTileIds: Set<String>?,
+    visibleTileIds: Set<String>,
+): Boolean = mapRequiredTileIds.isNullOrEmpty() || visibleTileIds.any(mapRequiredTileIds::contains)
+
 class MapRenderer(
     private val context: Context,
     private val mapView: MapView,
+    private val onMapFileOpenFailed: (String) -> Unit = {},
 ) {
     private data class TileCacheConfig(
         val firstLevelTiles: Int,
@@ -62,7 +119,6 @@ class MapRenderer(
 
     data class ThemeApplyResult(
         val requiresVisibleTileWait: Boolean = false,
-        val tileUpdateBaselineVersion: Long = 0L,
     )
 
     internal data class FirstVisibleMapEvent(
@@ -98,6 +154,16 @@ class MapRenderer(
         val hillShadingEnabled: Boolean,
         val reliefOverlayEnabled: Boolean,
         val demSource: DemSource,
+        val externalTheme: RenderThemeSource.External?,
+    )
+
+    private data class HillshadeTerrainUnavailableRequest(
+        val mapFile: File,
+        val zoomLevel: Byte,
+        val missingTileCount: Int,
+        val areaKey: String,
+        val reason: String,
+        val coverage: VisibleHillshadeTerrainCoverage?,
     )
 
     data class ReliefOverlayState(
@@ -108,9 +174,11 @@ class MapRenderer(
 
     data class HillshadeTerrainUnavailableEvent(
         val mapName: String,
+        val mapIdentity: String,
         val zoomLevel: Int,
         val missingTileCount: Int,
         val areaKey: String,
+        val correlationId: Long,
     )
 
     data class CacheDiagnosticsSnapshot(
@@ -129,6 +197,8 @@ class MapRenderer(
         val reliefOverlayCacheSizeBytes: Long,
         val bundledThemeCacheDirCount: Int,
         val bundledThemeCacheTotalSizeBytes: Long,
+        val demDisk: DemDiskDiagnostics,
+        val worldWindTileCacheSizeBytes: Long,
     )
 
     data class CacheBucketDiagnostics(
@@ -174,12 +244,14 @@ class MapRenderer(
     private var currentMapPath: String? = null
     private var currentMapSignature: String? = null
     private var currentThemeFile: File? = null
+    private var currentExternalTheme: RenderThemeSource.External? = null
     private var currentMapsforgeThemeName: String? = null
     private var currentBundledThemeId: String = MapsforgeThemeCatalog.ELEVATE_THEME_ID
     private var currentHillShadingEnabled: Boolean = true
     private var currentReliefOverlayEnabled: Boolean = false
     private var currentDemSource: DemSource = DemSource.DEFAULT
     private var currentElevationLabelsMetric: Boolean = true
+    private var currentMapLabelTextScale: Float = 1.0f
 
     // Signature to detect changes even if same File path is reused
     private var currentThemeSignature: String = ""
@@ -202,10 +274,9 @@ class MapRenderer(
     private var currentTileCacheId: String = "$CACHE_ID_PREFIX-bootstrap"
     private var skipNextStartupTilePrewarm: Boolean = false
     private var cleanLayerSwapRequested: Boolean = false
+    private var preserveAuxiliaryLayersOnCleanSwap: Boolean = false
 
     @Volatile private var cacheCleanupInProgress: Boolean = false
-    private val tileCacheUpdateCounter = AtomicLong(0L)
-    private val tileCacheUpdateVersion = MutableStateFlow(0L)
     private val firstVisibleMapCounter = AtomicLong(0L)
     private val firstVisibleMapEvent = MutableStateFlow<FirstVisibleMapEvent?>(null)
     private val _hillshadeTerrainUnavailableEvent =
@@ -222,18 +293,13 @@ class MapRenderer(
     private val tileCacheConfig: TileCacheConfig by lazy {
         buildTileCacheConfig()
     }
-    private val tileCacheObserver =
-        object : MapsforgeObserver {
-            override fun onChange() {
-                val nextVersion = tileCacheUpdateCounter.incrementAndGet()
-                tileCacheUpdateVersion.value = nextVersion
-            }
-        }
     private val cacheMaintenancePrefs by lazy {
         context.getSharedPreferences(CACHE_CLEANUP_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    private var tileCache: TileCache = createTileCache(cacheId = currentTileCacheId)
+    private val workOwner = MapRendererWorkOwner()
+    private var configurationInterrupted = false
+    private var tileCache: TileCache? = null
 
     private fun createTileCache(cacheId: String): TileCache {
         val tileSize = mapView.model.displayModel.tileSize
@@ -252,7 +318,6 @@ class MapRenderer(
                     true,
                 )
             }
-        cache.addObserver(tileCacheObserver)
         Log.i(
             TAG,
             "createTileCache: cacheId=$cacheId tiles=${config.firstLevelTiles} " +
@@ -362,15 +427,99 @@ class MapRenderer(
         mapView.model.displayModel.setThemeCallback(elevationLabelThemeCallback)
     }
 
-    fun setThemeConfig(
+    suspend fun setThemeConfig(
         themeFile: File?,
         mapsforgeThemeName: String?,
         bundledThemeId: String,
         hillShadingEnabled: Boolean,
         reliefOverlayEnabled: Boolean,
         demSource: DemSource = DemSource.DEFAULT,
+    ): ThemeApplyResult =
+        runRendererWork {
+            setThemeConfigLocked(
+                themeFile,
+                mapsforgeThemeName,
+                bundledThemeId,
+                hillShadingEnabled,
+                reliefOverlayEnabled,
+                demSource,
+            ).also { configurationInterrupted = false }
+        } ?: ThemeApplyResult()
+
+    internal suspend fun terrainSource(): TerrainSource? =
+        runRendererWork {
+            val path = currentMapPath ?: return@runRendererWork null
+            TerrainSource(
+                mapFile = File(path),
+                themeFile = currentThemeFile,
+                externalTheme = currentExternalTheme,
+                mapsforgeThemeName = currentMapsforgeThemeName,
+                bundledThemeId = currentBundledThemeId,
+                demSource = currentDemSource,
+                textScale = currentMapLabelTextScale,
+                hillShadingEnabled = currentHillShadingEnabled,
+            )
+        }
+
+    suspend fun setElevationLabelUnitsMetric(isMetric: Boolean) {
+        runRendererWork { setElevationLabelUnitsMetricLocked(isMetric) }
+    }
+
+    internal suspend fun applyConfiguration(configuration: MapRendererConfiguration): ThemeApplyResult =
+        runRendererWork {
+            setElevationLabelUnitsMetricLocked(configuration.elevationLabelsMetric)
+            setMapLabelTextScaleLocked(configuration.mapLabelTextScale)
+            setThemeConfigLocked(
+                themeFile = configuration.themeFile,
+                mapsforgeThemeName = configuration.mapsforgeThemeName,
+                bundledThemeId = configuration.bundledThemeId,
+                hillShadingEnabled = configuration.hillShadingEnabled,
+                reliefOverlayEnabled = configuration.reliefOverlayEnabled,
+                demSource = configuration.demSource,
+                externalTheme = configuration.externalTheme,
+            ).also { configurationInterrupted = false }
+        } ?: ThemeApplyResult()
+
+    suspend fun setMapLabelTextScale(textScale: Float) {
+        runRendererWork { setMapLabelTextScaleLocked(textScale) }
+    }
+
+    suspend fun updateMapLayer(mapPath: String?) {
+        runRendererWork { updateMapLayerLocked(mapPath) }
+    }
+
+    suspend fun invalidateTileCache() {
+        runRendererWork { invalidateTileCacheLocked() }
+    }
+
+    suspend fun onExternalCachesCleared() {
+        runRendererWork { onExternalCachesClearedLocked() }
+    }
+
+    private suspend fun <T> runRendererWork(block: suspend () -> T): T? =
+        workOwner.run {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                // A newer request must finish a partially applied configuration, not skip it.
+                currentMapSignature = null
+                configurationInterrupted = true
+                throw cancelled
+            }
+        }
+
+    // This established orchestration was baseline-exempt before becoming suspend. Keep the
+    // configuration and resource handoff in one ordered flow rather than split state transitions.
+    @Suppress("LongMethod", "ReturnCount", "LongParameterList")
+    private suspend fun setThemeConfigLocked(
+        themeFile: File?,
+        mapsforgeThemeName: String?,
+        bundledThemeId: String,
+        hillShadingEnabled: Boolean,
+        reliefOverlayEnabled: Boolean,
+        demSource: DemSource = DemSource.DEFAULT,
+        externalTheme: RenderThemeSource.External? = null,
     ): ThemeApplyResult {
-        val timingMarker = MapHotPathDiagnostics.begin("mapRenderer.setThemeConfig")
         var timingStatus = "ok"
         var usedLightweightReload = false
         var demChanged = false
@@ -394,43 +543,53 @@ class MapRenderer(
                 hillShadingEnabled = hillShadingEnabled,
                 reliefOverlayEnabled = reliefOverlayEnabled,
                 demSource = demSource,
+                externalTheme = externalTheme,
             )
         val newSignature =
-            computeMapRendererThemeSignature(
-                file = themeFile,
-                mapsforgeThemeName = normalizedMapsforge,
-                bundledThemeId = normalizedBundledThemeId,
-                hillShadingEnabled = false,
-            )
+            workOwner.read {
+                computeMapRendererThemeSignature(
+                    file = themeFile,
+                    mapsforgeThemeName = normalizedMapsforge,
+                    bundledThemeId = normalizedBundledThemeId,
+                    hillShadingEnabled = false,
+                )
+            }
 
+        val timingMarker = MapHotPathDiagnostics.beginAsync("mapRenderer.setThemeConfig")
         // Hillshade is an independent transparent layer. Updating it must not purge, remove, or
         // rebuild the already-visible base map.
-        if (currentThemeSignature == newSignature) {
-            return applyLayerOnlyThemeConfig(
-                request = request,
-                timingMarker = timingMarker,
-            )
+        if (currentThemeSignature == newSignature && !configurationInterrupted) {
+            return runCatching {
+                applyLayerOnlyThemeConfig(request = request, timingMarker = timingMarker)
+            }.getOrElse { error ->
+                MapHotPathDiagnostics.end(marker = timingMarker, status = "error_${error.javaClass.simpleName}")
+                throw error
+            }
         }
 
         val demSourceChanged = currentDemSource != demSource
         try {
             val theme =
-                MapHotPathDiagnostics.measure(
-                    stage = "mapRenderer.buildRenderThemeOrNull",
-                    detail = "mapsforge=${normalizedMapsforge != null} bundled=$normalizedBundledThemeId",
-                ) {
-                    buildMapRendererThemeOrNull(
-                        context = context,
-                        themeFile = themeFile,
-                        mapsforgeThemeName = normalizedMapsforge,
-                        bundledThemeId = normalizedBundledThemeId,
-                    )
+                workOwner.read {
+                    MapHotPathDiagnostics.measure(
+                        stage = "mapRenderer.buildRenderThemeOrNull",
+                        detail = "mapsforge=${normalizedMapsforge != null} bundled=$normalizedBundledThemeId",
+                    ) {
+                        buildMapRendererThemeOrNull(
+                            context = context,
+                            themeFile = themeFile,
+                            mapsforgeThemeName = normalizedMapsforge,
+                            bundledThemeId = normalizedBundledThemeId,
+                            externalTheme = externalTheme,
+                        )
+                    }
                 } ?: run {
                     timingStatus = "theme_unavailable"
                     Log.w(TAG, "setThemeConfig: theme is null")
                     return themeApplyResult
                 }
 
+            currentExternalTheme = externalTheme
             currentThemeFile = themeFile
             currentMapsforgeThemeName = normalizedMapsforge
             currentBundledThemeId = normalizedBundledThemeId
@@ -448,9 +607,6 @@ class MapRenderer(
                 clearHillshadeLayer(reason = "hill_config_changed")
                 destroyHillsRenderConfig()
             }
-
-            // Clear rendered tiles so the old theme cannot survive the full theme reload.
-            purgeTileCache(reason = "theme_pre_reload")
 
             val newDemSignature = computeDemSignatureOrNull()
             demChanged = newDemSignature != currentDemSignature
@@ -474,7 +630,6 @@ class MapRenderer(
             themeApplyResult =
                 ThemeApplyResult(
                     requiresVisibleTileWait = true,
-                    tileUpdateBaselineVersion = tileCacheUpdateCounter.get(),
                 )
             forceReloadCurrentMapLayer(currentPath)
         } finally {
@@ -496,7 +651,7 @@ class MapRenderer(
         return themeApplyResult
     }
 
-    private fun applyLayerOnlyThemeConfig(
+    private suspend fun applyLayerOnlyThemeConfig(
         request: ThemeConfigRequest,
         timingMarker: MapHotPathDiagnostics.Marker?,
     ): ThemeApplyResult {
@@ -506,16 +661,10 @@ class MapRenderer(
         val hillshadeLayerChanged = hillShadingChanged || demSourceChanged
         val reliefLayerChanged = reliefOverlayChanged || demSourceChanged
         if (!hillShadingChanged && !reliefOverlayChanged && !demSourceChanged) {
-            MapHotPathDiagnostics.end(
-                marker = timingMarker,
-                status = "no_change",
-                detail =
-                    "mapsforge=${request.mapsforgeThemeName != null} " +
-                        "hill=${request.hillShadingEnabled} reliefChanged=false",
-            )
-            return ThemeApplyResult()
+            return applyUnchangedLayerOnlyThemeConfig(request, timingMarker)
         }
 
+        currentExternalTheme = request.externalTheme
         currentThemeFile = request.themeFile
         currentMapsforgeThemeName = request.mapsforgeThemeName
         currentBundledThemeId = request.bundledThemeId
@@ -563,35 +712,54 @@ class MapRenderer(
         return ThemeApplyResult()
     }
 
-    private fun updateHillshadeLayerForCurrentMap(demSignature: String?) {
-        currentMapPath
-            ?.let(::File)
-            ?.takeIf { it.isFile }
-            ?.let { mapFile ->
-                updateHillshadeLayer(
-                    mapFile = mapFile,
-                    demSignature = demSignature,
-                    requiredDemTileIds =
-                        if (currentHillShadingEnabled) {
-                            Dem3CoverageUtils.requiredTileIdsForMap(mapFile)
-                        } else {
-                            null
-                        },
-                )
-            }
+    private fun applyUnchangedLayerOnlyThemeConfig(
+        request: ThemeConfigRequest,
+        timingMarker: MapHotPathDiagnostics.Marker?,
+    ): ThemeApplyResult {
+        val layerTelemetry =
+            describeHillshadeLayerTelemetry(
+                hadExistingLayer = hillshadeLayer != null,
+                created = false,
+                retained = hillshadeLayer != null,
+            )
+        TerrainDiagnostics.record(
+            event = "hillshade_config",
+            detail =
+                "phase=decision status=reuse configurationLifecycle=reuse " +
+                    "reason=theme_signature_reused " +
+                    "map=${TerrainDiagnostics.redactedMapIdentity(currentMapPath)} " +
+                    "layerAction=${layerTelemetry.action} layerBefore=${hillshadeLayer != null} " +
+                    "layerRetained=${layerTelemetry.retained} layerReplaced=${layerTelemetry.replaced} " +
+                    "layerCleared=${layerTelemetry.cleared} " +
+                    "hillshadeConfig=${hillsRenderConfig != null} " +
+                    "demSignature=${TerrainDiagnostics.signatureIdentity(currentDemSignature)} " +
+                    "selectedSource=${selectedDemSourceLabel(currentDemSource)}",
+        )
+        MapHotPathDiagnostics.end(
+            marker = timingMarker,
+            status = "no_change",
+            detail =
+                "mapsforge=${request.mapsforgeThemeName != null} " +
+                    "hill=${request.hillShadingEnabled} reliefChanged=false",
+        )
+        return ThemeApplyResult()
     }
 
-    suspend fun awaitTileCacheUpdateAfter(
-        baselineVersion: Long,
-        timeoutMs: Long,
-    ): Boolean {
-        if (tileCacheUpdateCounter.get() > baselineVersion) return true
-        return withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
-            tileCacheUpdateVersion.first { it > baselineVersion }
-        } != null
+    private suspend fun updateHillshadeLayerForCurrentMap(demSignature: String?) {
+        val mapFile = currentMapPath?.let(::File) ?: return
+        if (workOwner.read { mapFile.isFile }) {
+            updateHillshadeLayer(
+                mapFile = mapFile,
+                demSignature = demSignature,
+                requiredDemTileIds =
+                    if (currentHillShadingEnabled) {
+                        workOwner.read { Dem3CoverageUtils.requiredTileIdsForMap(mapFile) }
+                    } else {
+                        null
+                    },
+            )
+        }
     }
-
-    fun currentTileCacheUpdateVersion(): Long = tileCacheUpdateCounter.get()
 
     /** Debug-only snapshot taken after a map-position observer reports a completed zoom change. */
     fun recordCompletedZoomChange(
@@ -630,6 +798,12 @@ class MapRenderer(
             ?.requestVisibleTileDiagnosticSnapshot("pan_completed")
     }
 
+    internal fun recordStartupMapPreview() {
+        if (!DebugTelemetry.isFullDiagnosticsCaptureEnabled()) return
+        (currentLayer as? FirstVisibleTileRendererLayer)
+            ?.requestVisibleTileDiagnosticSnapshot("startup_preview")
+    }
+
     internal suspend fun awaitFirstVisibleMapAfter(
         baselineVersion: Long,
         timeoutMs: Long,
@@ -644,41 +818,106 @@ class MapRenderer(
         }
     }
 
+    internal fun armViewportReadiness(): VisibleTileViewportReadinessRequest? {
+        val layer = currentLayer as? FirstVisibleTileRendererLayer ?: return null
+        val request = layer.armCurrentViewportReadiness()
+        return request.takeIf { currentLayer === layer }
+    }
+
+    internal suspend fun awaitViewportReadiness(
+        request: VisibleTileViewportReadinessRequest,
+        timeoutMs: Long,
+    ): VisibleTileViewportReadinessEvent? {
+        val layer = currentLayer as? FirstVisibleTileRendererLayer ?: return null
+        val activeRequest =
+            request.takeIf { System.identityHashCode(layer) == it.layerId }
+                ?: layer.armCurrentViewportReadiness()
+        return layer
+            .awaitViewportReadiness(activeRequest, timeoutMs)
+            ?.takeIf { currentLayer === layer }
+    }
+
     internal fun currentFirstVisibleMapVersion(): Long = firstVisibleMapCounter.get()
 
-    fun setElevationLabelUnitsMetric(isMetric: Boolean) {
+    private suspend fun setElevationLabelUnitsMetricLocked(isMetric: Boolean) {
         if (currentElevationLabelsMetric == isMetric) return
 
         currentElevationLabelsMetric = isMetric
         mapView.model.displayModel.setThemeCallback(elevationLabelThemeCallback)
         rebuildTileCacheRequested = true
         skipNextStartupTilePrewarm = true
-        updateMapLayer(currentMapPath)
+        updateMapLayerLocked(currentMapPath)
     }
 
-    fun updateMapLayer(mapPath: String?) {
-        val timingMarker = MapHotPathDiagnostics.begin("mapRenderer.updateMapLayer")
+    private suspend fun setMapLabelTextScaleLocked(textScale: Float) {
+        val normalizedTextScale = mapRendererLayerTextScale(textScale)
+        if (currentMapLabelTextScale == normalizedTextScale) return
+
+        val previousTextScale = currentMapLabelTextScale
+        val previousCacheId = currentTileCacheId
+        val previousLayer = currentLayer
+        currentMapLabelTextScale = normalizedTextScale
+        val desiredCacheId =
+            resolveMapRendererDesiredCacheId(
+                mapSignature = workOwner.read { computeMapRendererMapSignature(currentMapPath) },
+                themeSignature = currentThemeSignature,
+                elevationLabelsMetric = currentElevationLabelsMetric,
+                labelTextScale = normalizedTextScale,
+            )
+        val mapPath = currentMapPath
+        if (
+            shouldRecreateBaseLayerForMapLabelTextScaleChange(
+                previousTextScale = previousTextScale,
+                nextTextScale = normalizedTextScale,
+                hasMapPath = !mapPath.isNullOrBlank(),
+            )
+        ) {
+            cleanLayerSwapRequested = true
+            preserveAuxiliaryLayersOnCleanSwap = true
+            updateMapLayerLocked(mapPath)
+        }
+        val layerRecreated = previousLayer != null && currentLayer != null && previousLayer !== currentLayer
+        val cacheRecreated = previousCacheId != currentTileCacheId && currentTileCacheId == desiredCacheId
+        MapHotPathDiagnostics.recordEvent(
+            stage = "mapRenderer.setMapLabelTextScale",
+            status =
+                if (layerRecreated) {
+                    "base_layer_recreated"
+                } else if (cacheRecreated) {
+                    "base_cache_recreated"
+                } else {
+                    "deferred_until_layer_creation"
+                },
+            detail =
+                "oldScale=$previousTextScale newScale=$normalizedTextScale " +
+                    "oldCacheId=$previousCacheId newCacheId=$desiredCacheId " +
+                    "layerRecreated=$layerRecreated cacheRecreated=$cacheRecreated",
+        )
+    }
+
+    // Previously covered by the baseline. Preserve the validated rebuild/error sequence while
+    // IO suspends; extracting its state transitions would obscure resource ownership.
+    @Suppress("LongMethod", "ReturnCount")
+    private suspend fun updateMapLayerLocked(mapPath: String?) {
         var timingStatus = "ok"
         var desiredCacheIdForTiming: String? = null
         var cacheRecreated = false
         var warmStartupCache = false
         var cleanLayerSwap = false
-        val newMapSignature = computeMapRendererMapSignature(mapPath)
+        var mapFileOpenAttempted = false
+        var mapFileOpenSucceeded = false
+        val newMapSignature = workOwner.read { computeMapRendererMapSignature(mapPath) }
         val newDemSignature = computeDemSignatureOrNull()
+        val timingMarker = MapHotPathDiagnostics.beginAsync("mapRenderer.updateMapLayer")
         val desiredCacheId =
             resolveMapRendererDesiredCacheId(
                 mapSignature = newMapSignature,
                 themeSignature = currentThemeSignature,
                 elevationLabelsMetric = currentElevationLabelsMetric,
+                labelTextScale = currentMapLabelTextScale,
             )
         desiredCacheIdForTiming = desiredCacheId
-        if (
-            mapPath == currentMapPath &&
-            newMapSignature == currentMapSignature &&
-            newDemSignature == currentDemSignature &&
-            !rebuildTileCacheRequested &&
-            desiredCacheId == currentTileCacheId
-        ) {
+        if (canReuseCurrentMapLayer(mapPath, newMapSignature, newDemSignature, desiredCacheId)) {
             timingStatus = "no_change"
             MapHotPathDiagnostics.end(
                 marker = timingMarker,
@@ -694,8 +933,10 @@ class MapRenderer(
         )
 
         try {
+            val preserveAuxiliaryLayers =
+                cleanLayerSwapRequested && preserveAuxiliaryLayersOnCleanSwap
             cleanLayerSwap = consumeCleanLayerSwap()
-            if (rebuildTileCacheRequested || desiredCacheId != currentTileCacheId) {
+            if (rebuildTileCacheRequested || desiredCacheId != currentTileCacheId || tileCache == null) {
                 recreateTileCache(newCacheId = desiredCacheId)
                 cacheRecreated = true
                 rebuildTileCacheRequested = false
@@ -714,7 +955,7 @@ class MapRenderer(
             }
 
             val mapFile = File(mapPath)
-            if (!mapFile.exists()) {
+            if (!workOwner.read { mapFile.exists() }) {
                 timingStatus = "missing_map_file"
                 cancelFirstVisibleMapTiming(reason = timingStatus)
                 currentMapPath = null
@@ -722,6 +963,7 @@ class MapRenderer(
                 currentDemSignature = newDemSignature
                 rebuildTileCacheRequested = true
                 Log.w(TAG, "updateMapLayer: Map file does not exist: $mapPath")
+                onMapFileOpenFailed(mapPath)
                 updateReliefOverlayLayer()
                 purgeTileCache(reason = "missing_map_file")
                 forceRedraw()
@@ -729,16 +971,21 @@ class MapRenderer(
             }
 
             val theme =
-                MapHotPathDiagnostics.measure(
-                    stage = "mapRenderer.buildRenderThemeOrNull",
-                    detail = "mapsforge=${!currentMapsforgeThemeName.isNullOrBlank()} bundled=$currentBundledThemeId",
-                ) {
-                    buildMapRendererThemeOrNull(
-                        context = context,
-                        themeFile = currentThemeFile,
-                        mapsforgeThemeName = currentMapsforgeThemeName,
-                        bundledThemeId = currentBundledThemeId,
-                    )
+                workOwner.read {
+                    MapHotPathDiagnostics.measure(
+                        stage = "mapRenderer.buildRenderThemeOrNull",
+                        detail =
+                            "mapsforge=${!currentMapsforgeThemeName.isNullOrBlank()} " +
+                                "bundled=$currentBundledThemeId",
+                    ) {
+                        buildMapRendererThemeOrNull(
+                            context = context,
+                            themeFile = currentThemeFile,
+                            mapsforgeThemeName = currentMapsforgeThemeName,
+                            bundledThemeId = currentBundledThemeId,
+                            externalTheme = currentExternalTheme,
+                        )
+                    }
                 }
             if (theme == null) {
                 timingStatus = "theme_unavailable"
@@ -754,12 +1001,16 @@ class MapRenderer(
             }
 
             val mapDataStore: MapDataStore =
-                MapHotPathDiagnostics.measure(
-                    stage = "mapRenderer.openMapFile",
-                    detail = "file=${mapFile.name}",
-                ) {
-                    MapFile(mapFile)
+                workOwner.prepare(release = MapDataStore::close) {
+                    MapHotPathDiagnostics.measure(
+                        stage = "mapRenderer.openMapFile",
+                        detail = "file=${mapFile.name}",
+                    ) {
+                        mapFileOpenAttempted = true
+                        MapFile(mapFile)
+                    }
                 }
+            mapFileOpenSucceeded = true
             currentStore = mapDataStore
             warmStartupCache =
                 shouldWarmMapStartupTileCache(
@@ -786,23 +1037,21 @@ class MapRenderer(
             currentMapPath = mapPath
             currentMapSignature = newMapSignature
             currentDemSignature = newDemSignature
-            updateHillshadeLayer(
-                mapFile = mapFile,
-                demSignature = newDemSignature,
-                requiredDemTileIds =
-                    if (currentHillShadingEnabled) {
-                        Dem3CoverageUtils.requiredTileIdsForMap(mapFile)
-                    } else {
-                        null
-                    },
-            )
-            updateReliefOverlayLayer()
+            if (!preserveAuxiliaryLayers) {
+                updateAuxiliaryLayersForMap(
+                    mapFile = mapFile,
+                    demSignature = newDemSignature,
+                )
+            }
 
             forceRedraw()
             timingStatus = "loaded"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             timingStatus = "error_${e.javaClass.simpleName}"
             cancelFirstVisibleMapTiming(reason = timingStatus)
+            if (mapFileOpenAttempted && !mapFileOpenSucceeded) mapPath?.let(onMapFileOpenFailed)
             Log.e(TAG, "updateMapLayer: Error loading map file: $mapPath", e)
             clearCurrentLayer()
             currentMapPath = null
@@ -828,39 +1077,63 @@ class MapRenderer(
         }
     }
 
+    private fun canReuseCurrentMapLayer(
+        mapPath: String?,
+        mapSignature: String?,
+        demSignature: String?,
+        desiredCacheId: String,
+    ): Boolean {
+        val unchangedMap =
+            mapPath == currentMapPath && mapSignature == currentMapSignature && demSignature == currentDemSignature
+        val unchangedCache = tileCache != null && desiredCacheId == currentTileCacheId
+        return unchangedMap && unchangedCache && !rebuildTileCacheRequested
+    }
+
+    private suspend fun updateAuxiliaryLayersForMap(
+        mapFile: File,
+        demSignature: String?,
+    ) {
+        updateHillshadeLayer(
+            mapFile = mapFile,
+            demSignature = demSignature,
+            requiredDemTileIds =
+                if (currentHillShadingEnabled) {
+                    workOwner.read { Dem3CoverageUtils.requiredTileIdsForMap(mapFile) }
+                } else {
+                    null
+                },
+        )
+        updateReliefOverlayLayer()
+    }
+
     private fun consumeCleanLayerSwap(): Boolean {
         val cleanLayerSwap = cleanLayerSwapRequested
+        val preserveAuxiliaryLayers = cleanLayerSwap && preserveAuxiliaryLayersOnCleanSwap
         cleanLayerSwapRequested = false
-        val cleared =
+        preserveAuxiliaryLayersOnCleanSwap = false
+        if (preserveAuxiliaryLayers) {
+            clearBaseMapLayer(reason = "clean_label_scale_reload")
+        } else {
             clearCurrentLayer(
-                reason =
-                    if (cleanLayerSwap) {
-                        "clean_theme_reload"
-                    } else {
-                        "map_reload"
-                    },
+                reason = if (cleanLayerSwap) "clean_theme_reload" else "map_reload",
             )
-        if (cleanLayerSwap && cleared) {
-            purgeTileCache(reason = "theme_after_layer_clear")
-            forceRedraw()
         }
         return cleanLayerSwap
     }
 
-    fun invalidateTileCache() {
+    private suspend fun invalidateTileCacheLocked() {
         purgeTileCache(reason = "invalidate")
         purgeHillshadeTileCache(reason = "invalidate")
         forceRedraw()
     }
 
-    fun onExternalCachesCleared() {
+    private suspend fun onExternalCachesClearedLocked() {
         clearCurrentLayer()
         destroyHillsRenderConfig()
-        runCatching { tileCache.removeObserver(tileCacheObserver) }
-        runCatching { tileCache.destroy() }
-            .onFailure { Log.w(TAG, "onExternalCachesCleared: tileCache.destroy() failed", it) }
+        val previous = tileCache
+        tileCache = null
+        workOwner.release { previous?.destroy() }
         currentTileCacheId = "$CACHE_ID_PREFIX-bootstrap"
-        tileCache = createTileCache(cacheId = currentTileCacheId)
         rebuildTileCacheRequested = true
         currentDemSignature = null
 
@@ -870,7 +1143,7 @@ class MapRenderer(
             publishReliefOverlayState(force = true)
             forceRedraw()
         } else {
-            updateMapLayer(mapPath)
+            updateMapLayerLocked(mapPath)
         }
     }
 
@@ -899,31 +1172,19 @@ class MapRenderer(
     }
 
     fun destroy() {
+        workOwner.destroy()
         cancelFirstVisibleMapTiming(reason = "destroyed")
         clearCurrentLayer()
         destroyHillsRenderConfig()
-        runCatching { tileCache.removeObserver(tileCacheObserver) }
-        runCatching { tileCache.destroy() }
+        runCatching { tileCache?.destroy() }
             .onFailure { Log.w(TAG, "destroy: tileCache.destroy() failed", it) }
         reliefOverlayStateListeners.clear()
         lastPublishedReliefOverlayState = null
     }
 
     private fun clearCurrentLayer(reason: String = "unspecified"): Boolean {
-        val hadCurrentLayer = currentLayer != null
-        val storeOwnedByCurrentLayer = currentLayer?.mapDataStore === currentStore
-
         clearHillshadeLayer(reason = reason)
-
-        currentLayer?.let { layer ->
-            disableLayerTileExpansion(layer, reason)
-            mapView.mutateLayers { layers ->
-                layers.remove(layer)
-                runCatching { layer.onDestroy() }
-                    .onFailure { Log.w(TAG, "clearCurrentLayer: Failed to destroy TileRendererLayer", it) }
-            }
-        }
-        currentLayer = null
+        val hadCurrentLayer = clearBaseMapLayer(reason = reason)
 
         reliefOverlayLayer?.let { layer ->
             mapView.mutateLayers { layers ->
@@ -938,15 +1199,30 @@ class MapRenderer(
         }
         liveElevationSampler = null
 
+        publishReliefOverlayState(force = true)
+
+        return hadCurrentLayer
+    }
+
+    private fun clearBaseMapLayer(reason: String): Boolean {
+        val hadCurrentLayer = currentLayer != null
+        val storeOwnedByCurrentLayer = currentLayer?.mapDataStore === currentStore
+        currentLayer?.let { layer ->
+            disableLayerTileExpansion(layer, reason)
+            mapView.mutateLayers { layers ->
+                layers.remove(layer)
+                runCatching { layer.onDestroy() }
+                    .onFailure { Log.w(TAG, "clearBaseMapLayer: Failed to destroy TileRendererLayer", it) }
+            }
+        }
+        currentLayer = null
         if (!storeOwnedByCurrentLayer) {
             currentStore?.let { store ->
                 runCatching { store.close() }
-                    .onFailure { e -> Log.w(TAG, "clearCurrentLayer: Failed to close MapDataStore", e) }
+                    .onFailure { e -> Log.w(TAG, "clearBaseMapLayer: Failed to close MapDataStore", e) }
             }
         }
         currentStore = null
-        publishReliefOverlayState(force = true)
-
         return hadCurrentLayer
     }
 
@@ -979,14 +1255,14 @@ class MapRenderer(
         }
     }
 
-    private fun forceReloadCurrentMapLayer(mapPath: String) {
+    private suspend fun forceReloadCurrentMapLayer(mapPath: String) {
         currentMapPath = null
         currentMapSignature = null
         currentDemSignature = null
-        updateMapLayer(mapPath)
+        updateMapLayerLocked(mapPath)
     }
 
-    private fun armStartupTilePrewarm(layer: TileRendererLayer) {
+    private fun armStartupTilePrewarm(layer: FirstVisibleTileRendererLayer) {
         val config = tileCacheConfig
         if (
             !shouldWarmMapStartupTileCache(
@@ -1006,7 +1282,9 @@ class MapRenderer(
 
         mapView.postDelayed(
             {
-                if (currentLayer !== layer || currentHillShadingEnabled) return@postDelayed
+                if (currentLayer !== layer || currentHillShadingEnabled || !layer.isStartupPrewarmAllowed) {
+                    return@postDelayed
+                }
                 // Warm adjacent zoom levels once startup rendering has had a chance to settle.
                 layer.setCacheZoomPlus(config.startupPrewarmZoomPlus)
                 layer.setCacheZoomMinus(config.startupPrewarmZoomMinus)
@@ -1027,15 +1305,22 @@ class MapRenderer(
     }
 
     @Suppress("LongMethod", "ReturnCount")
-    private fun buildHillsRenderConfigOrNull(
+    private suspend fun buildHillsRenderConfigOrNull(
         demSignature: String?,
         requiredDemTileIds: Set<String>?,
     ): HillsRenderConfig? {
-        val timingMarker = MapHotPathDiagnostics.begin("mapRenderer.buildHillsRenderConfigOrNull")
+        val timingMarker = MapHotPathDiagnostics.beginAsync("mapRenderer.buildHillsRenderConfigOrNull")
         var timingStatus = "ok"
+        val hasExistingConfiguration = hillsRenderConfig != null
         return try {
             if (!currentHillShadingEnabled) {
                 timingStatus = "hill_shading_disabled"
+                TerrainDiagnostics.record(
+                    event = "hillshade_config",
+                    detail =
+                        "phase=decision status=disabled configurationLifecycle=disabled " +
+                            "configurationAction=none selectedSource=${selectedDemSourceLabel(currentDemSource)}",
+                )
                 return null
             }
             if (demSignature == null) {
@@ -1046,10 +1331,19 @@ class MapRenderer(
                         hillshadeDemRootDirs.joinToString { it.absolutePath },
                 )
                 destroyHillsRenderConfig()
+                TerrainDiagnostics.record(
+                    event = "hillshade_config",
+                    detail =
+                        "phase=decision status=rejected configurationLifecycle=rejected " +
+                            "configurationAction=${if (hasExistingConfiguration) "cleared" else "none"} " +
+                            "reason=no_dem_signature " +
+                            "demSignature=none selectedSource=${selectedDemSourceLabel(currentDemSource)} " +
+                            "renderableRootCount=0",
+                )
                 return null
             }
             val effectiveDemRootDirs =
-                resolveHillshadeDemRootDirs(hillshadeDemRootDirs, requiredDemTileIds)
+                workOwner.read { resolveHillshadeDemRootDirs(hillshadeDemRootDirs, requiredDemTileIds) }
             if (effectiveDemRootDirs.isEmpty()) {
                 timingStatus = "missing_renderable_dem"
                 Log.d(
@@ -1058,6 +1352,16 @@ class MapRenderer(
                         hillshadeDemRootDirs.joinToString { it.absolutePath },
                 )
                 destroyHillsRenderConfig()
+                TerrainDiagnostics.record(
+                    event = "hillshade_config",
+                    detail =
+                        "phase=decision status=rejected configurationLifecycle=rejected " +
+                            "configurationAction=${if (hasExistingConfiguration) "cleared" else "none"} " +
+                            "reason=no_renderable_dem " +
+                            "demSignature=${TerrainDiagnostics.signatureIdentity(demSignature)} " +
+                            "selectedSource=${selectedDemSourceLabel(currentDemSource)} " +
+                            "renderableRootCount=0",
+                )
                 return null
             }
             val effectiveDemSignature =
@@ -1079,36 +1383,67 @@ class MapRenderer(
                 if (hillsRenderConfigDemSignature == effectiveDemSignature) {
                     timingStatus = "reuse_cached_config"
                     activeHillshadeDemRootDirs = effectiveDemRootDirs
+                    TerrainDiagnostics.record(
+                        event = "hillshade_config",
+                        detail =
+                            "phase=decision status=reuse configurationLifecycle=reuse " +
+                                "configurationAction=reused reason=dem_signature_unchanged " +
+                                "demSignature=${TerrainDiagnostics.signatureIdentity(demSignature)} " +
+                                "selectedSource=${selectedDemSourceLabel(currentDemSource)} " +
+                                "resolvedSource=${resolvedDemSourceLabel(effectiveDemRootDirs)} " +
+                                "renderableRootCount=${effectiveDemRootDirs.size}",
+                    )
                     return existing
                 }
             }
 
+            val configurationLifecycle =
+                describeHillshadeConfigurationLifecycle(
+                    hasExistingConfiguration = hasExistingConfiguration,
+                    signatureUnchanged = false,
+                )
             destroyHillsRenderConfig()
 
             val config =
                 runCatching {
-                    val demFolder =
-                        MapsforgeHillshadeDemFolder(
-                            demRootDirs = effectiveDemRootDirs,
-                            requiredTileIds = requiredDemTileIds,
-                        )
-                    val tileSource =
-                        MemoryCachingHgtReaderTileSource(
-                            demFolder,
-                            createWearHillShadingAlgorithm(),
-                            AndroidGraphicFactory.INSTANCE,
-                        )
-                    HillsRenderConfig(tileSource)
-                        .setMagnitudeScaleFactor(1f)
-                        .setExternal(true)
-                        .indexOnThread()
+                    workOwner.prepare(release = HillsRenderConfig::interruptAndDestroy) {
+                        val demFolder =
+                            MapsforgeHillshadeDemFolder(
+                                demRootDirs = effectiveDemRootDirs,
+                                requiredTileIds = requiredDemTileIds,
+                            )
+                        val tileSource =
+                            MemoryCachingHgtReaderTileSource(
+                                demFolder,
+                                createWearHillShadingAlgorithm(),
+                                AndroidGraphicFactory.INSTANCE,
+                            )
+                        HillsRenderConfig(tileSource)
+                            .setMagnitudeScaleFactor(1f)
+                            .setExternal(true)
+                            .indexOnThread()
+                    }
                 }.getOrElse { e ->
+                    if (e is CancellationException) throw e
                     timingStatus = "error_${e.javaClass.simpleName}"
                     Log.w(
                         TAG,
                         "Failed to initialize DEM hillshading from " +
                             hillshadeDemRootDirs.joinToString { it.absolutePath },
                         e,
+                    )
+                    TerrainDiagnostics.record(
+                        event = "hillshade_config",
+                        detail =
+                            "phase=decision status=rejected configurationLifecycle=rejected " +
+                                "configurationAttempt=$configurationLifecycle " +
+                                "configurationAction=${if (hasExistingConfiguration) "cleared" else "none"} " +
+                                "reason=config_build_error " +
+                                "error=${e.javaClass.simpleName} " +
+                                "demSignature=${TerrainDiagnostics.signatureIdentity(demSignature)} " +
+                                "selectedSource=${selectedDemSourceLabel(currentDemSource)} " +
+                                "resolvedSource=${resolvedDemSourceLabel(effectiveDemRootDirs)} " +
+                                "renderableRootCount=${effectiveDemRootDirs.size}",
                     )
                     return null
                 }
@@ -1117,6 +1452,19 @@ class MapRenderer(
             hillsRenderConfig = config
             hillsRenderConfigDemSignature = effectiveDemSignature
             activeHillshadeDemRootDirs = effectiveDemRootDirs
+            TerrainDiagnostics.record(
+                event = "hillshade_config",
+                detail =
+                    "phase=decision status=built configurationLifecycle=$configurationLifecycle " +
+                        "configurationAction=${if (hasExistingConfiguration) "replaced" else "created"} " +
+                        "reason=${
+                            if (hasExistingConfiguration) "existing_config_replaced" else "initial_config_created"
+                        } " +
+                        "demSignature=${TerrainDiagnostics.signatureIdentity(demSignature)} " +
+                        "selectedSource=${selectedDemSourceLabel(currentDemSource)} " +
+                        "resolvedSource=${resolvedDemSourceLabel(effectiveDemRootDirs)} " +
+                        "renderableRootCount=${effectiveDemRootDirs.size}",
+            )
             config
         } finally {
             MapHotPathDiagnostics.end(
@@ -1137,7 +1485,7 @@ class MapRenderer(
             detail = "warmStartupCache=$warmStartupCache externalHillshade=true",
         ) {
             FirstVisibleTileRendererLayer(
-                tileCache,
+                checkNotNull(tileCache),
                 mapDataStore,
                 mapView.model.mapViewPosition,
                 AndroidGraphicFactory.INSTANCE,
@@ -1158,6 +1506,7 @@ class MapRenderer(
                 },
             ).apply {
                 setXmlRenderTheme(theme)
+                setTextScale(mapRendererLayerTextScale(currentMapLabelTextScale))
                 trySetThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
                 if (warmStartupCache) {
                     armStartupTilePrewarm(this)
@@ -1166,19 +1515,36 @@ class MapRenderer(
         }
 
     @Suppress("LongMethod", "ReturnCount")
-    private fun updateHillshadeLayer(
+    private suspend fun updateHillshadeLayer(
         mapFile: File,
         demSignature: String?,
         requiredDemTileIds: Set<String>?,
     ) {
+        val hadExistingLayer = hillshadeLayer != null
         clearHillshadeLayer(reason = "replace")
-        if (!currentHillShadingEnabled) return
+        if (!currentHillShadingEnabled) {
+            recordHillshadeLayerDecision(
+                status = "disabled",
+                hadExistingLayer = hadExistingLayer,
+                reason = "hill_shading_disabled",
+            )
+            return
+        }
         if (demSignature == null) {
+            recordHillshadeLayerDecision(
+                status = "unavailable",
+                hadExistingLayer = hadExistingLayer,
+                reason = "missing_dem_signature",
+            )
             publishHillshadeTerrainUnavailable(
-                mapFile = mapFile,
-                zoomLevel = mapView.model.mapViewPosition.zoomLevel,
-                missingTileCount = requiredDemTileIds?.size ?: 0,
-                areaKey = "map:${mapFile.name}",
+                HillshadeTerrainUnavailableRequest(
+                    mapFile = mapFile,
+                    zoomLevel = mapView.model.mapViewPosition.zoomLevel,
+                    missingTileCount = requiredDemTileIds?.size ?: 0,
+                    areaKey = "map:${mapFile.name}",
+                    reason = "missing_dem_signature",
+                    coverage = null,
+                ),
             )
             return
         }
@@ -1186,11 +1552,20 @@ class MapRenderer(
         val hillsConfig =
             buildHillsRenderConfigOrNull(demSignature, requiredDemTileIds)
                 ?: run {
+                    recordHillshadeLayerDecision(
+                        status = "unavailable",
+                        hadExistingLayer = hadExistingLayer,
+                        reason = "no_renderable_dem",
+                    )
                     publishHillshadeTerrainUnavailable(
-                        mapFile = mapFile,
-                        zoomLevel = mapView.model.mapViewPosition.zoomLevel,
-                        missingTileCount = requiredDemTileIds?.size ?: 0,
-                        areaKey = "map:${mapFile.name}",
+                        HillshadeTerrainUnavailableRequest(
+                            mapFile = mapFile,
+                            zoomLevel = mapView.model.mapViewPosition.zoomLevel,
+                            missingTileCount = requiredDemTileIds?.size ?: 0,
+                            areaKey = "map:${mapFile.name}",
+                            reason = "no_renderable_dem",
+                            coverage = null,
+                        ),
                     )
                     return
                 }
@@ -1200,16 +1575,37 @@ class MapRenderer(
                 demSourceId = DemSource.LOAD_PRIORITY.joinToString(">") { source -> source.id },
                 demSignature = demSignature,
             )
-        val cache = createHillshadeTileCache(cacheId)
-        val hillshadeMapStore =
+        val (cache, hillshadeMapStore) =
             runCatching {
-                MapHotPathDiagnostics.measure(
-                    stage = "mapRenderer.openHillshadeMapFile",
-                    detail = "file=${mapFile.name}",
-                ) { MapFile(mapFile) }
+                workOwner.prepare(
+                    release = { resources ->
+                        try {
+                            resources.second.close()
+                        } finally {
+                            resources.first.destroy()
+                        }
+                    },
+                ) {
+                    val cache = createHillshadeTileCache(cacheId)
+                    runCatching {
+                        cache to
+                            MapHotPathDiagnostics.measure(
+                                stage = "mapRenderer.openHillshadeMapFile",
+                                detail = "file=${mapFile.name}",
+                            ) { MapFile(mapFile) }
+                    }.getOrElse { error ->
+                        cache.destroy()
+                        throw error
+                    }
+                }
             }.getOrElse { error ->
-                runCatching { cache.destroy() }
+                if (error is CancellationException) throw error
                 Log.w(TAG, "updateHillshadeLayer: Failed opening map store", error)
+                recordHillshadeLayerDecision(
+                    status = "error",
+                    hadExistingLayer = hadExistingLayer,
+                    reason = "map_store_open_failed",
+                )
                 return
             }
         var cachedVisibleTerrainCoverage: VisibleHillshadeTerrainCoverage? = null
@@ -1261,14 +1657,13 @@ class MapRenderer(
                                     }
                             },
                             onTerrainUnavailable = { candidate, zoomLevel, terrainCoverage ->
-                                if (hillshadeLayer === candidate) {
-                                    publishHillshadeTerrainUnavailable(
-                                        mapFile = mapFile,
-                                        zoomLevel = zoomLevel,
-                                        missingTileCount = terrainCoverage.missingTileCount,
-                                        areaKey = terrainCoverage.diagnosticKey,
-                                    )
-                                }
+                                publishVisibleHillshadeTerrainUnavailableIfRelevant(
+                                    layer = candidate,
+                                    mapFile = mapFile,
+                                    zoomLevel = zoomLevel,
+                                    mapRequiredTileIds = requiredDemTileIds,
+                                    terrainCoverage = terrainCoverage,
+                                )
                             },
                             onFirstVisibleTile = ::handleFirstVisibleHillshadeTile,
                         ),
@@ -1283,6 +1678,11 @@ class MapRenderer(
                 runCatching { hillshadeMapStore.close() }
                 runCatching { cache.destroy() }
                 Log.w(TAG, "updateHillshadeLayer: Failed creating external hillshade layer", error)
+                recordHillshadeLayerDecision(
+                    status = "error",
+                    hadExistingLayer = hadExistingLayer,
+                    reason = "layer_create_failed",
+                )
                 return
             }
 
@@ -1293,6 +1693,63 @@ class MapRenderer(
             val index = if (currentLayer != null && layers.size() > 0) 1 else 0
             layers.add(index, layer)
         }
+        recordHillshadeLayerDecision(
+            status = "created",
+            hadExistingLayer = hadExistingLayer,
+        )
+    }
+
+    private fun publishVisibleHillshadeTerrainUnavailableIfRelevant(
+        layer: FirstVisibleHillshadeTileRendererLayer,
+        mapFile: File,
+        zoomLevel: Byte,
+        mapRequiredTileIds: Set<String>?,
+        terrainCoverage: VisibleHillshadeTerrainCoverage,
+    ) {
+        if (
+            hillshadeLayer === layer &&
+            shouldShowVisibleHillshadeTerrainUnavailable(
+                mapRequiredTileIds = mapRequiredTileIds,
+                visibleTileIds = terrainCoverage.requiredTileIds,
+            )
+        ) {
+            publishHillshadeTerrainUnavailable(
+                HillshadeTerrainUnavailableRequest(
+                    mapFile = mapFile,
+                    zoomLevel = zoomLevel,
+                    missingTileCount = terrainCoverage.missingTileCount,
+                    areaKey = terrainCoverage.diagnosticKey,
+                    reason = "visible_coverage_missing",
+                    coverage = terrainCoverage,
+                ),
+            )
+        }
+    }
+
+    private fun recordHillshadeLayerDecision(
+        status: String,
+        hadExistingLayer: Boolean,
+        reason: String? = null,
+    ) {
+        val layerTelemetry =
+            describeHillshadeLayerTelemetry(
+                hadExistingLayer = hadExistingLayer,
+                created = status == "created",
+                retained = false,
+            )
+        TerrainDiagnostics.record(
+            event = "hillshade_config",
+            detail =
+                buildString {
+                    append("phase=layer status=").append(status)
+                    append(" layerAction=").append(layerTelemetry.action)
+                    append(" layerBefore=").append(hadExistingLayer)
+                    append(" layerRetained=").append(layerTelemetry.retained)
+                    append(" layerReplaced=").append(layerTelemetry.replaced)
+                    append(" layerCleared=").append(layerTelemetry.cleared)
+                    reason?.let { value -> append(" reason=").append(value) }
+                },
+        )
     }
 
     private fun createHillshadeTileCache(cacheId: String): TileCache =
@@ -1477,24 +1934,61 @@ class MapRenderer(
             "detailedDemTiles=$detailedDemTileCount standardFallbackDemTiles=$standardFallbackDemTileCount " +
             "missingDemTiles=$missingDemTileCount"
 
-    private fun publishHillshadeTerrainUnavailable(
-        mapFile: File,
-        zoomLevel: Byte,
-        missingTileCount: Int,
-        areaKey: String,
-    ) {
+    private fun publishHillshadeTerrainUnavailable(request: HillshadeTerrainUnavailableRequest) {
+        val correlationId = TerrainDiagnostics.nextCorrelationId()
         Log.w(
             TAG,
             "No Detailed or Standard hillshade terrain available for visible area " +
-                "map=${mapFile.name} zoom=$zoomLevel missingTiles=$missingTileCount",
+                "map=${request.mapFile.name} zoom=${request.zoomLevel} " +
+                "missingTiles=${request.missingTileCount}",
+        )
+        TerrainDiagnostics.record(
+            event = "terrain_unavailable",
+            detail =
+                buildString {
+                    append("correlationId=").append(correlationId)
+                    append(" reason=").append(request.reason)
+                    append(" map=").append(TerrainDiagnostics.redactedMapIdentity(request.mapFile.absolutePath))
+                    append(" zoom=").append(request.zoomLevel)
+                    append(" tileIds=").append(request.coverage?.diagnosticKey ?: "na")
+                    append(" selectedSource=").append(selectedDemSourceLabel(currentDemSource))
+                    append(" resolvedSource=").append(resolvedDemSourceLabel(activeHillshadeDemRootDirs))
+                    append(" hillshadeLayer=").append(hillshadeLayer != null)
+                    append(" demSignature=").append(TerrainDiagnostics.signatureIdentity(currentDemSignature))
+                    append(" renderableRootCount=").append(activeHillshadeDemRootDirs.size)
+                    append(" visibleDemCandidates=").append(request.coverage?.availableTileCount ?: "na")
+                    append(" detailedVisibleTiles=").append(request.coverage?.detailedTileCount ?: "na")
+                    append(" standardFallbackVisibleTiles=").append(request.coverage?.standardFallbackTileCount ?: "na")
+                    append(" missingVisibleTiles=")
+                        .append(request.coverage?.missingTileCount ?: request.missingTileCount)
+                },
         )
         _hillshadeTerrainUnavailableEvent.value =
             HillshadeTerrainUnavailableEvent(
-                mapName = mapFile.name,
-                zoomLevel = zoomLevel.toInt(),
-                missingTileCount = missingTileCount,
-                areaKey = areaKey,
+                mapName = request.mapFile.name,
+                mapIdentity = TerrainDiagnostics.redactedMapIdentity(request.mapFile.absolutePath),
+                zoomLevel = request.zoomLevel.toInt(),
+                missingTileCount = request.missingTileCount,
+                areaKey = request.areaKey,
+                correlationId = correlationId,
             )
+    }
+
+    private fun selectedDemSourceLabel(source: DemSource): String =
+        when (source) {
+            DemSource.MAPZEN_SKADI_1S -> "detailed"
+            DemSource.MAPSFORGE_DEM3 -> "standard"
+        }
+
+    private fun resolvedDemSourceLabel(rootDirs: List<File>): String {
+        val hasDetailed = rootDirs.any { root -> root.name == DemSource.MAPZEN_SKADI_1S.rootDirName }
+        val hasStandard = rootDirs.any { root -> root.name == DemSource.MAPSFORGE_DEM3.rootDirName }
+        return when {
+            hasDetailed && hasStandard -> "fallback"
+            hasDetailed -> "detailed"
+            hasStandard -> "standard"
+            else -> "none"
+        }
     }
 
     private fun destroyHillsRenderConfig() {
@@ -1504,40 +1998,53 @@ class MapRenderer(
         activeHillshadeDemRootDirs = emptyList()
     }
 
-    private fun recreateTileCache(newCacheId: String) {
-        val timingMarker = MapHotPathDiagnostics.begin("mapRenderer.recreateTileCache")
+    private suspend fun recreateTileCache(newCacheId: String) {
+        val timingMarker = MapHotPathDiagnostics.beginAsync("mapRenderer.recreateTileCache")
+        val previousCacheId = currentTileCacheId
         try {
-            runCatching { tileCache.removeObserver(tileCacheObserver) }
-            purgeTileCache(reason = "recreate_before_destroy")
-            runCatching { tileCache.destroy() }
-                .onFailure { Log.w(TAG, "recreateTileCache: failed to destroy previous cache", it) }
+            // The old layer is already stopped. Keep its disk bucket when changing identities;
+            // an explicit rebuild of the same identity still invalidates its rendered content.
+            val previous = tileCache
+            tileCache = null
+            workOwner.release {
+                previous?.let { cache ->
+                    runCatching { closeMapRendererTileCache(cache, previousCacheId, newCacheId) }
+                        .onFailure { Log.w(TAG, "recreateTileCache: failed to destroy previous cache", it) }
+                }
+            }
             currentTileCacheId = newCacheId
-            tileCache = createTileCache(cacheId = currentTileCacheId)
+            tileCache = workOwner.prepare(release = TileCache::destroy) { createTileCache(cacheId = newCacheId) }
             maybeCleanupPersistentCachesAsync()
         } finally {
             MapHotPathDiagnostics.end(
                 marker = timingMarker,
-                detail = "cacheId=$newCacheId",
+                detail =
+                    "cacheId=$newCacheId previousCacheId=$previousCacheId " +
+                        "diskRetained=${previousCacheId != newCacheId}",
             )
         }
     }
 
-    private fun purgeTileCache(reason: String) {
-        MapHotPathDiagnostics.measure(
-            stage = "mapRenderer.purgeTileCache",
-            detail = "reason=$reason cacheId=$currentTileCacheId",
-        ) {
-            tileCache.tryPurge()
+    private suspend fun purgeTileCache(reason: String) {
+        workOwner.read {
+            MapHotPathDiagnostics.measure(
+                stage = "mapRenderer.purgeTileCache",
+                detail = "reason=$reason cacheId=$currentTileCacheId",
+            ) {
+                tileCache?.tryPurge()
+            }
         }
     }
 
-    private fun purgeHillshadeTileCache(reason: String) {
+    private suspend fun purgeHillshadeTileCache(reason: String) {
         val cache = hillshadeTileCache ?: return
-        MapHotPathDiagnostics.measure(
-            stage = "mapRenderer.purgeHillshadeTileCache",
-            detail = "reason=$reason cacheId=$currentHillshadeTileCacheId",
-        ) {
-            cache.tryPurge()
+        workOwner.read {
+            MapHotPathDiagnostics.measure(
+                stage = "mapRenderer.purgeHillshadeTileCache",
+                detail = "reason=$reason cacheId=$currentHillshadeTileCacheId",
+            ) {
+                cache.tryPurge()
+            }
         }
     }
 
@@ -1578,13 +2085,15 @@ class MapRenderer(
         ).start()
     }
 
-    private fun computeDemSignatureOrNull(): String? {
+    private suspend fun computeDemSignatureOrNull(): String? {
         if (!currentHillShadingEnabled && !currentReliefOverlayEnabled) return null
-        return DemSignatureStore.resolveSignature(
-            context = context,
-            demRootDirs = demRootDirs,
-            maxDepth = DEM_SCAN_MAX_DEPTH,
-        )
+        return workOwner.read {
+            DemSignatureStore.resolveSignature(
+                context = context,
+                demRootDirs = demRootDirs,
+                maxDepth = DEM_SCAN_MAX_DEPTH,
+            )
+        }
     }
 
     private fun updateReliefOverlayLayer() {
@@ -1602,6 +2111,7 @@ class MapRenderer(
                     demRootDirs = demRootDirs,
                     diskCacheRootDir = reliefOverlayCacheRootDir,
                     cacheNamespace = cacheNamespace,
+                    demDiskCache = DemDiskCache.shared(context),
                     onProcessingStateChanged = { publishReliefOverlayState() },
                 ).also { layer ->
                     // Keep above rendered map but below interactive overlays.
@@ -1631,7 +2141,12 @@ class MapRenderer(
 
     private fun getOrCreateLiveElevationSampler(): ReliefOverlayLayer? {
         if (liveElevationSampler == null) {
-            liveElevationSampler = ReliefOverlayLayer(demRootDir = demRootDir, demRootDirs = demRootDirs)
+            liveElevationSampler =
+                ReliefOverlayLayer(
+                    demRootDir = demRootDir,
+                    demRootDirs = demRootDirs,
+                    demDiskCache = DemDiskCache.shared(context),
+                )
         }
         return liveElevationSampler
     }

@@ -209,15 +209,6 @@ internal class GpsSignalTracker {
             )
     }
 
-    fun updateSatelliteInfo(satellitesVisible: Int, satellitesUsedInFix: Int, acquisitionState: String) {
-        val current = snapshot
-        snapshot = current.copy(
-            satellitesVisible = satellitesVisible,
-            satellitesUsedInFix = satellitesUsedInFix,
-            acquisitionState = acquisitionState,
-        )
-    }
-
     fun reset() {
         locationUnavailableSinceMs = 0L
         hasLoggedAvailabilityState = false

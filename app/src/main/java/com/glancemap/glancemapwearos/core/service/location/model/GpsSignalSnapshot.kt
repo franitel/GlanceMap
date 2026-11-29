@@ -20,17 +20,7 @@ data class GpsSignalSnapshot(
     val sourceAcquisitionStartedElapsedMs: Long = 0L,
     val sourceEpoch: Long = 0L,
     val requiresFreshLiveFixAfterSourceChange: Boolean = false,
-    val satellitesVisible: Int = 0,
-    val satellitesUsedInFix: Int = 0,
-    val acquisitionState: String = "unknown",
 )
-
-internal object AcquisitionState {
-    const val UNKNOWN = "unknown"
-    const val SEARCHING = "searching"
-    const val SIGNALS_DETECTED = "signals_detected"
-    const val CONNECTED = "connected"
-}
 
 internal fun GpsSignalSnapshot.effectiveAccuracyMeters(): Float =
     resolveEffectiveWatchGpsAccuracyMeters(

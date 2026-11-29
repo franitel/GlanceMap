@@ -1,11 +1,17 @@
 package com.glancemap.glancemapwearos.presentation.features.maps
 
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MapAppearanceIndicatorPolicyTest {
     @Test
     fun `fast initial map load never reaches delayed show`() {
@@ -17,17 +23,12 @@ class MapAppearanceIndicatorPolicyTest {
     }
 
     @Test
-    fun `initial load accepts first visible emitted before its waiter starts`() {
+    fun `non initial readiness starts after the current first visible version`() {
         val emittedVersion = 1L
 
-        val baseline =
-            firstVisibleMapBaselineVersion(
-                request = MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD,
-                currentVersion = emittedVersion,
-            )
+        val baseline = firstVisibleMapBaselineVersion(currentVersion = emittedVersion)
 
-        assertEquals(0L, baseline)
-        assertTrue(emittedVersion > baseline)
+        assertEquals(emittedVersion, baseline)
     }
 
     @Test
@@ -113,36 +114,151 @@ class MapAppearanceIndicatorPolicyTest {
     }
 
     @Test
-    fun `initial timeout retains feedback until a later first visible signal`() =
-        runBlocking {
+    fun `initial timeout accepts a later drawable current viewport`() =
+        runTest {
             val policy = mapAppearanceIndicatorPolicy(MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD)
             var calls = 0
             var timeoutObserved = false
+            val request =
+                VisibleTileViewportReadinessRequest(
+                    layerId = 101,
+                    requestId = 7L,
+                    viewportKey = VisibleTileViewportKey(zoomLevel = 16, tiles = emptySet()),
+                )
+            val currentViewportEvent =
+                VisibleTileViewportReadinessEvent(
+                    layerId = 101,
+                    requestId = 7L,
+                    viewportKey = VisibleTileViewportKey(zoomLevel = 15, tiles = emptySet()),
+                )
 
             val firstVisible =
                 awaitInitialFirstVisibleAfterTimeout(
                     timeoutMs = 4_500L,
                     awaitFirstVisible = {
                         calls += 1
-                        if (calls == 1) null else "visible"
+                        if (calls == 1) null else currentViewportEvent
                     },
                     onTimeout = { timeoutObserved = true },
                 )
 
             assertTrue(shouldRetainInitialMapLoadIndicator(policy, mapReady = false))
             assertFalse(shouldRetainInitialMapLoadIndicator(policy, mapReady = true))
-            assertEquals("visible", firstVisible)
+            assertTrue(visibleTileViewportReadinessMatches(request, firstVisible))
             assertEquals(2, calls)
             assertTrue(timeoutObserved)
+        }
+
+    @Test
+    fun `missing renderer suspends retries and remains cancellable`() =
+        runTest {
+            var calls = 0
+            var timeouts = 0
+            val waiting =
+                launch {
+                    awaitInitialFirstVisibleAfterTimeout<Unit>(
+                        timeoutMs = 4_500L,
+                        awaitFirstVisible = {
+                            calls += 1
+                            null
+                        },
+                        onTimeout = { timeouts += 1 },
+                    )
+                }
+
+            runCurrent()
+            assertEquals(1, calls)
+            advanceTimeBy(4_500L)
+            runCurrent()
+            assertEquals(2, calls)
+            assertEquals(1, timeouts)
+            assertTrue(waiting.isActive)
+
+            waiting.cancelAndJoin()
+            advanceTimeBy(9_000L)
+            runCurrent()
+            assertEquals(2, calls)
+            assertEquals(1, timeouts)
         }
 
     @Test
     fun `clean process state starts without an inherited first visible token`() {
         assertEquals(
             0L,
-            firstVisibleMapBaselineVersion(
-                request = MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD,
-                currentVersion = 0L,
+            firstVisibleMapBaselineVersion(currentVersion = 0L),
+        )
+    }
+
+    @Test
+    fun `initial viewport readiness accepts an already drawable viewport`() {
+        val viewport = VisibleTileViewportKey(zoomLevel = 16, tiles = emptySet())
+        val request =
+            VisibleTileViewportReadinessRequest(
+                layerId = 101,
+                requestId = 7L,
+                viewportKey = viewport,
+            )
+
+        assertTrue(
+            visibleTileViewportReadinessMatches(
+                request,
+                VisibleTileViewportReadinessEvent(
+                    layerId = 101,
+                    requestId = 7L,
+                    viewportKey = viewport,
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `initial viewport readiness accepts a changed current viewport for the same request`() {
+        val request =
+            VisibleTileViewportReadinessRequest(
+                layerId = 101,
+                requestId = 7L,
+                viewportKey = VisibleTileViewportKey(zoomLevel = 16, tiles = emptySet()),
+            )
+
+        assertTrue(
+            visibleTileViewportReadinessMatches(
+                request,
+                VisibleTileViewportReadinessEvent(
+                    layerId = 101,
+                    requestId = 7L,
+                    viewportKey = VisibleTileViewportKey(zoomLevel = 15, tiles = emptySet()),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `initial viewport readiness rejects a different layer or request`() {
+        val request =
+            VisibleTileViewportReadinessRequest(
+                layerId = 101,
+                requestId = 7L,
+                viewportKey = VisibleTileViewportKey(zoomLevel = 16, tiles = emptySet()),
+            )
+
+        assertFalse(
+            visibleTileViewportReadinessMatches(
+                request,
+                VisibleTileViewportReadinessEvent(
+                    layerId = 102,
+                    requestId = 7L,
+                    viewportKey = request.viewportKey,
+                ),
+            ),
+        )
+        assertFalse(
+            visibleTileViewportReadinessMatches(
+                request,
+                VisibleTileViewportReadinessEvent(
+                    layerId = 101,
+                    requestId = 6L,
+                    viewportKey = request.viewportKey,
+                ),
             ),
         )
     }

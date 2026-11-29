@@ -2,8 +2,11 @@
 
 package com.glancemap.glancemapwearos.presentation.features.routetools
 
+import android.content.res.Resources
+import androidx.annotation.StringRes
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,9 +17,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Add
@@ -27,10 +33,23 @@ import androidx.compose.material.icons.filled.Polyline
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Button
@@ -40,6 +59,7 @@ import androidx.wear.compose.material3.IconButton
 import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.presentation.features.poi.PoiSearchUiState
 import com.glancemap.glancemapwearos.presentation.ui.WearActionButtonRole
 import com.glancemap.glancemapwearos.presentation.ui.WearActionDialog
@@ -104,26 +124,26 @@ internal fun RouteToolDraftSummaryDialog(
     val isReplaceCurrent = session.options.saveBehavior == RouteSaveBehavior.REPLACE_CURRENT
     val title =
         when {
-            executionMessage != null && isCreate -> "Create failed"
-            executionMessage != null -> "Save failed"
-            isCreate -> "Create GPX?"
-            isReplaceCurrent -> "Replace GPX?"
-            else -> "Save GPX?"
+            executionMessage != null && isCreate -> stringResource(R.string.gpx_create_failed)
+            executionMessage != null -> stringResource(R.string.gpx_save_failed)
+            isCreate -> stringResource(R.string.gpx_create_gpx)
+            isReplaceCurrent -> stringResource(R.string.gpx_replace_gpx)
+            else -> stringResource(R.string.gpx_save_gpx_2)
         }
     val actionLabel =
         if (executionMessage != null) {
-            "Retry"
+            stringResource(R.string.common_retry)
         } else if (isCreate) {
-            if (isExecuting) "Creating..." else "Create GPX"
+            if (isExecuting) stringResource(R.string.gpx_creating) else stringResource(R.string.gpx_create_gpx_2)
         } else {
-            if (isExecuting) "Saving..." else "Save GPX"
+            if (isExecuting) stringResource(R.string.common_saving) else stringResource(R.string.gpx_save_gpx)
         }
     val supportingLine =
         buildString {
-            append(session.modeTitle)
+            append(stringResource(session.modeTitleRes))
             if (!isCreate) {
                 append(" • ")
-                append(session.options.saveBehavior.title)
+                append(stringResource(session.options.saveBehavior.titleRes))
             }
         }
 
@@ -141,7 +161,7 @@ internal fun RouteToolDraftSummaryDialog(
                     )
                 } +
                     WearActionDialogButton(
-                        text = "Back",
+                        text = stringResource(R.string.common_back),
                         onClick = onDismiss,
                         role = WearActionButtonRole.Secondary,
                     )
@@ -154,7 +174,7 @@ internal fun RouteToolDraftSummaryDialog(
                         enabled = !isExecuting,
                     ),
                     WearActionDialogButton(
-                        text = "Back",
+                        text = stringResource(R.string.common_back),
                         onClick = onDismiss,
                         role = WearActionButtonRole.Secondary,
                     ),
@@ -168,7 +188,7 @@ internal fun RouteToolDraftSummaryDialog(
                         enabled = !isExecuting,
                     ),
                     WearActionDialogButton(
-                        text = "Back",
+                        text = stringResource(R.string.common_back),
                         onClick = onDismiss,
                         role = WearActionButtonRole.Secondary,
                     ),
@@ -177,7 +197,7 @@ internal fun RouteToolDraftSummaryDialog(
             else ->
                 listOf(
                     WearActionDialogButton(
-                        text = "Close",
+                        text = stringResource(R.string.common_close),
                         onClick = onDismiss,
                     ),
                 )
@@ -201,11 +221,11 @@ internal fun RouteToolDraftSummaryDialog(
             text =
                 when {
                     executionMessage != null -> executionMessage
-                    isCreate -> "Ready to generate the GPX."
+                    isCreate -> stringResource(R.string.gpx_ready_to_generate_the_gpx)
                     session.options.modifyMode.previewBeforeSaving ->
-                        "Preview the edit, then save."
-                    isReplaceCurrent -> "This will replace the active GPX."
-                    else -> "Ready to save the GPX edit."
+                        stringResource(R.string.gpx_preview_the_edit_then_save)
+                    isReplaceCurrent -> stringResource(R.string.gpx_this_will_replace_the_active_gpx)
+                    else -> stringResource(R.string.gpx_ready_to_save_the_gpx_edit)
                 },
             style = MaterialTheme.typography.bodySmall,
             textAlign = TextAlign.Center,
@@ -227,13 +247,13 @@ internal fun RouteToolKindSelector(
         ) {
             RouteSegmentButton(
                 modifier = Modifier.fillMaxWidth(),
-                text = RouteToolKind.CREATE.title,
+                text = stringResource(RouteToolKind.CREATE.titleRes),
                 selected = selected == RouteToolKind.CREATE,
                 onClick = { onSelected(RouteToolKind.CREATE) },
             )
             RouteSegmentButton(
                 modifier = Modifier.fillMaxWidth(),
-                text = RouteToolKind.MODIFY.title,
+                text = stringResource(RouteToolKind.MODIFY.titleRes),
                 selected = selected == RouteToolKind.MODIFY,
                 onClick = { onSelected(RouteToolKind.MODIFY) },
             )
@@ -248,13 +268,13 @@ internal fun RouteToolKindSelector(
     ) {
         RouteSegmentButton(
             modifier = Modifier.weight(1f),
-            text = RouteToolKind.CREATE.title,
+            text = stringResource(RouteToolKind.CREATE.titleRes),
             selected = selected == RouteToolKind.CREATE,
             onClick = { onSelected(RouteToolKind.CREATE) },
         )
         RouteSegmentButton(
             modifier = Modifier.weight(1f),
-            text = RouteToolKind.MODIFY.title,
+            text = stringResource(RouteToolKind.MODIFY.titleRes),
             selected = selected == RouteToolKind.MODIFY,
             onClick = { onSelected(RouteToolKind.MODIFY) },
         )
@@ -283,12 +303,12 @@ internal fun RouteActionSelector(
                             RouteCreateMode.COORDINATES ->
                                 options
                                     .copy(createMode = mode)
-                                    .seedCoordinateTarget(coordinateSeed)
+                                    .seedCoordinateEndpoints(coordinateSeed)
 
                             else -> options.copy(createMode = mode)
                         }
                     RouteActionButton(
-                        text = mode.title,
+                        text = stringResource(mode.titleRes),
                         icon = createModeIcon(mode),
                         selected = options.createMode == mode,
                         enabled = true,
@@ -325,7 +345,7 @@ internal fun RouteActionSelector(
             RouteToolKind.MODIFY -> {
                 visibleModifyModes().forEach { mode ->
                     RouteActionButton(
-                        text = mode.title,
+                        text = stringResource(mode.titleRes),
                         icon = null,
                         selected = options.modifyMode == mode,
                         enabled = canModifyActiveGpx,
@@ -351,7 +371,7 @@ internal fun RouteSaveBehaviorSelector(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "Save mode",
+            text = stringResource(R.string.gpx_save_mode),
             style = MaterialTheme.typography.labelMedium,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
@@ -363,13 +383,13 @@ internal fun RouteSaveBehaviorSelector(
         ) {
             RouteSegmentButton(
                 modifier = Modifier.weight(1f),
-                text = RouteSaveBehavior.SAVE_AS_NEW.title,
+                text = stringResource(RouteSaveBehavior.SAVE_AS_NEW.titleRes),
                 selected = selected == RouteSaveBehavior.SAVE_AS_NEW,
                 onClick = { onSelected(RouteSaveBehavior.SAVE_AS_NEW) },
             )
             RouteSegmentButton(
                 modifier = Modifier.weight(1f),
-                text = RouteSaveBehavior.REPLACE_CURRENT.title,
+                text = stringResource(RouteSaveBehavior.REPLACE_CURRENT.titleRes),
                 selected = selected == RouteSaveBehavior.REPLACE_CURRENT,
                 onClick = { onSelected(RouteSaveBehavior.REPLACE_CURRENT) },
             )
@@ -387,7 +407,7 @@ internal fun LoopTargetModeSelector(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "Loop by",
+            text = stringResource(R.string.gpx_loop_by),
             style = MaterialTheme.typography.labelMedium,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
@@ -399,13 +419,13 @@ internal fun LoopTargetModeSelector(
         ) {
             RouteSegmentButton(
                 modifier = Modifier.weight(1f),
-                text = LoopTargetMode.DISTANCE.title,
+                text = stringResource(LoopTargetMode.DISTANCE.titleRes),
                 selected = selected == LoopTargetMode.DISTANCE,
                 onClick = { onSelected(LoopTargetMode.DISTANCE) },
             )
             RouteSegmentButton(
                 modifier = Modifier.weight(1f),
-                text = LoopTargetMode.TIME.title,
+                text = stringResource(LoopTargetMode.TIME.titleRes),
                 selected = selected == LoopTargetMode.TIME,
                 onClick = { onSelected(LoopTargetMode.TIME) },
             )
@@ -421,6 +441,7 @@ internal fun LoopTargetEditor(
     onDecrease: () -> Unit,
     onIncrease: () -> Unit,
 ) {
+    val resources = LocalResources.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -429,8 +450,8 @@ internal fun LoopTargetEditor(
         Text(
             text =
                 when (targetMode) {
-                    LoopTargetMode.DISTANCE -> "Loop distance"
-                    LoopTargetMode.TIME -> "Loop time"
+                    LoopTargetMode.DISTANCE -> stringResource(R.string.gpx_loop_distance)
+                    LoopTargetMode.TIME -> stringResource(R.string.gpx_loop_time)
                 },
             style = MaterialTheme.typography.labelMedium,
         )
@@ -446,13 +467,13 @@ internal fun LoopTargetEditor(
                         contentColor = Color.White,
                     ),
             ) {
-                Icon(Icons.Default.Remove, contentDescription = "Decrease loop distance")
+                Icon(Icons.Default.Remove, contentDescription = stringResource(R.string.gpx_decrease_loop_distance))
             }
             Text(
                 text =
                     when (targetMode) {
-                        LoopTargetMode.DISTANCE -> "$distanceKm km"
-                        LoopTargetMode.TIME -> formatLoopDuration(durationMinutes)
+                        LoopTargetMode.DISTANCE -> stringResource(R.string.gpx_km, distanceKm)
+                        LoopTargetMode.TIME -> formatLoopDuration(durationMinutes, resources = resources)
                     },
                 style = MaterialTheme.typography.titleSmall,
             )
@@ -464,12 +485,12 @@ internal fun LoopTargetEditor(
                         contentColor = Color.White,
                     ),
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Increase loop distance")
+                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.gpx_increase_loop_distance))
             }
         }
         if (targetMode == LoopTargetMode.TIME) {
             Text(
-                text = "Time is estimated from hiking pace.",
+                text = stringResource(R.string.gpx_time_is_estimated_from_hiking_pace),
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.72f),
                 textAlign = TextAlign.Center,
@@ -488,7 +509,7 @@ internal fun LoopStartModeSelector(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "Start from",
+            text = stringResource(R.string.gpx_start_from),
             style = MaterialTheme.typography.labelMedium,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(),
@@ -500,13 +521,13 @@ internal fun LoopStartModeSelector(
         ) {
             RouteSegmentButton(
                 modifier = Modifier.weight(1f),
-                text = LoopStartMode.CURRENT_LOCATION.title,
+                text = stringResource(LoopStartMode.CURRENT_LOCATION.titleRes),
                 selected = selected == LoopStartMode.CURRENT_LOCATION,
                 onClick = { onSelected(LoopStartMode.CURRENT_LOCATION) },
             )
             RouteSegmentButton(
                 modifier = Modifier.weight(1f),
-                text = LoopStartMode.PICK_ON_MAP.title,
+                text = stringResource(LoopStartMode.PICK_ON_MAP.titleRes),
                 selected = selected == LoopStartMode.PICK_ON_MAP,
                 onClick = { onSelected(LoopStartMode.PICK_ON_MAP) },
             )
@@ -655,13 +676,13 @@ internal enum class CoordinateStep(
     fun next(): CoordinateStep {
         val entries = CoordinateStep.entries
         val currentIndex = entries.indexOf(this)
-        return entries[(currentIndex + 1) % entries.size]
+        return entries[(currentIndex + 1).coerceAtMost(entries.lastIndex)]
     }
 
     fun previous(): CoordinateStep {
         val entries = CoordinateStep.entries
         val currentIndex = entries.indexOf(this)
-        return entries[(currentIndex - 1 + entries.size) % entries.size]
+        return entries[(currentIndex - 1).coerceAtLeast(0)]
     }
 
     companion object {
@@ -669,93 +690,124 @@ internal enum class CoordinateStep(
     }
 }
 
-@Composable
-internal fun CoordinateEntryDialog(
-    visible: Boolean,
-    latitude: Double,
-    longitude: Double,
-    step: CoordinateStep,
-    hasSeed: Boolean,
-    onLatitudeChange: (Double) -> Unit,
-    onLongitudeChange: (Double) -> Unit,
-    onStepChange: (CoordinateStep) -> Unit,
-    onUseSeed: () -> Unit,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
+private enum class CoordinateEntryField(
+    @StringRes val titleRes: Int,
+    val isLatitude: Boolean,
 ) {
+    START_LATITUDE(R.string.gpx_start_latitude, true),
+    START_LONGITUDE(R.string.gpx_start_longitude, false),
+    DESTINATION_LATITUDE(R.string.gpx_destination_latitude, true),
+    DESTINATION_LONGITUDE(R.string.gpx_destination_longitude, false),
+}
+
+@Composable
+@Suppress("LongParameterList", "LongMethod")
+internal fun RouteEndpointEditorDialog(
+    visible: Boolean,
+    options: RouteToolOptions,
+    coordinateSeed: LatLong?,
+    preflightMessage: String?,
+    step: CoordinateStep,
+    onOptionsChange: (RouteToolOptions) -> Unit,
+    onStepChange: (CoordinateStep) -> Unit,
+    onCreateRoute: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val resources = LocalResources.current
     if (!visible) return
 
+    var editingField by remember(visible) { mutableStateOf<CoordinateEntryField?>(null) }
+    val selectedField = editingField
+    if (selectedField != null) {
+        CoordinateTextEntryDialog(
+            visible = true,
+            title = stringResource(selectedField.titleRes),
+            initialValue = options.coordinateValue(selectedField)?.let(::formatCoordinateValue).orEmpty(),
+            isLatitude = selectedField.isLatitude,
+            onConfirm = { value ->
+                onOptionsChange(options.withCoordinateValue(selectedField, value))
+                editingField = null
+            },
+            onDismiss = { editingField = null },
+        )
+        return
+    }
+
+    val endpointValidation = options.coordinateEndpointValidationMessage(currentLocation = null, resources = resources)
     WearFormDialog(
         visible = true,
-        title = "Coordinates",
+        title = stringResource(R.string.gpx_route_endpoints),
         onDismiss = onDismiss,
         backgroundColor = Color.Black.copy(alpha = 0.92f),
     ) { formTokens ->
-        CoordinateValueEditorRow(
-            label = "Lat",
-            value = latitude,
-            onDecrease = { onLatitudeChange(latitude - step.delta) },
-            onIncrease = { onLatitudeChange(latitude + step.delta) },
+        RouteEndpointEditorSection(
+            title = stringResource(R.string.gpx_start),
+            source = options.startEndpointSource,
+            latitude = options.startCoordinateLatitude,
+            longitude = options.startCoordinateLongitude,
+            step = step,
+            onSourceChange = { source ->
+                onOptionsChange(
+                    options.copy(startEndpointSource = source).seedCoordinateEndpoints(coordinateSeed),
+                )
+            },
+            onLatitudeEdit = { editingField = CoordinateEntryField.START_LATITUDE },
+            onLongitudeEdit = { editingField = CoordinateEntryField.START_LONGITUDE },
+            onLatitudeChange = { value ->
+                onOptionsChange(options.copy(startCoordinateLatitude = value.coerceIn(-90.0, 90.0)))
+            },
+            onLongitudeChange = { value ->
+                onOptionsChange(options.copy(startCoordinateLongitude = normalizeLongitude(value)))
+            },
+            onStepChange = onStepChange,
             modifier = formTokens.controlModifier,
         )
-        CoordinateValueEditorRow(
-            label = "Lon",
-            value = longitude,
-            onDecrease = { onLongitudeChange(longitude - step.delta) },
-            onIncrease = { onLongitudeChange(longitude + step.delta) },
+        RouteEndpointEditorSection(
+            title = stringResource(R.string.gpx_destination_2),
+            source = options.destinationEndpointSource,
+            latitude = options.destinationCoordinateLatitude,
+            longitude = options.destinationCoordinateLongitude,
+            step = step,
+            onSourceChange = { source ->
+                onOptionsChange(
+                    options.copy(destinationEndpointSource = source).seedCoordinateEndpoints(coordinateSeed),
+                )
+            },
+            onLatitudeEdit = { editingField = CoordinateEntryField.DESTINATION_LATITUDE },
+            onLongitudeEdit = { editingField = CoordinateEntryField.DESTINATION_LONGITUDE },
+            onLatitudeChange = { value ->
+                onOptionsChange(options.copy(destinationCoordinateLatitude = value.coerceIn(-90.0, 90.0)))
+            },
+            onLongitudeChange = { value ->
+                onOptionsChange(options.copy(destinationCoordinateLongitude = normalizeLongitude(value)))
+            },
+            onStepChange = onStepChange,
             modifier = formTokens.controlModifier,
         )
-        Row(
-            modifier = formTokens.controlModifier,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("Step", style = MaterialTheme.typography.labelMedium)
-                Text(step.label, style = MaterialTheme.typography.bodySmall)
-            }
-            IconButton(
-                onClick = { onStepChange(step.previous()) },
-                colors =
-                    IconButtonDefaults.iconButtonColors(
-                        containerColor = Color.White.copy(alpha = 0.14f),
-                        contentColor = Color.White,
-                    ),
-            ) {
-                Icon(Icons.Default.Remove, contentDescription = "Decrease coordinate step")
-            }
-            IconButton(
-                onClick = { onStepChange(step.next()) },
-                colors =
-                    IconButtonDefaults.iconButtonColors(
-                        containerColor = Color.White.copy(alpha = 0.14f),
-                        contentColor = Color.White,
-                    ),
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Increase coordinate step")
-            }
+        preflightMessage?.takeIf { it.isNotBlank() }?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFFFCC80),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        if (hasSeed) {
-            Button(
-                onClick = onUseSeed,
-                modifier = formTokens.controlModifier.heightIn(min = formTokens.buttonMinHeight),
-                colors =
-                    ButtonDefaults.buttonColors(
-                        containerColor = Color.White.copy(alpha = 0.10f),
-                        contentColor = Color.White,
-                    ),
-            ) {
-                Text("Use map center")
-            }
+        if (endpointValidation != null) {
+            Text(
+                text = endpointValidation,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFFFCC80),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         Button(
-            onClick = onConfirm,
+            onClick = onCreateRoute,
+            enabled = endpointValidation == null,
             modifier = formTokens.controlModifier.heightIn(min = formTokens.buttonMinHeight),
         ) {
-            Text("Done")
+            Text(stringResource(R.string.navigate_create_route))
         }
         Button(
             onClick = onDismiss,
@@ -766,15 +818,209 @@ internal fun CoordinateEntryDialog(
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 ),
         ) {
-            Text("Cancel")
+            Text(stringResource(R.string.common_back))
         }
     }
 }
 
 @Composable
+@Suppress("LongParameterList")
+private fun RouteEndpointEditorSection(
+    title: String,
+    source: RouteEndpointSource,
+    latitude: Double?,
+    longitude: Double?,
+    step: CoordinateStep,
+    onSourceChange: (RouteEndpointSource) -> Unit,
+    onLatitudeEdit: () -> Unit,
+    onLongitudeEdit: () -> Unit,
+    onLatitudeChange: (Double) -> Unit,
+    onLongitudeChange: (Double) -> Unit,
+    onStepChange: (CoordinateStep) -> Unit,
+    modifier: Modifier,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelMedium,
+        textAlign = TextAlign.Center,
+        modifier = modifier,
+    )
+    RouteEndpointSourceSelector(selected = source, onSelected = onSourceChange, modifier = modifier)
+    if (source == RouteEndpointSource.COORDINATES) {
+        CoordinateValueEditorRow(
+            label = stringResource(R.string.gpx_lat),
+            value = latitude,
+            onEdit = onLatitudeEdit,
+            onDecrease = { latitude?.let { onLatitudeChange(it - step.delta) } },
+            onIncrease = { latitude?.let { onLatitudeChange(it + step.delta) } },
+            modifier = modifier,
+        )
+        CoordinateValueEditorRow(
+            label = stringResource(R.string.gpx_lon),
+            value = longitude,
+            onEdit = onLongitudeEdit,
+            onDecrease = { longitude?.let { onLongitudeChange(it - step.delta) } },
+            onIncrease = { longitude?.let { onLongitudeChange(it + step.delta) } },
+            modifier = modifier,
+        )
+        CoordinateStepSelector(step = step, onStepChange = onStepChange, modifier = modifier)
+    }
+}
+
+@Composable
+internal fun CoordinateStepSelector(
+    step: CoordinateStep,
+    onStepChange: (CoordinateStep) -> Unit,
+    modifier: Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.gpx_step, step.label), style = MaterialTheme.typography.bodySmall)
+        IconButton(
+            enabled = step != CoordinateStep.ONE_TEN_THOUSANDTH,
+            onClick = { onStepChange(step.next()) },
+            colors =
+                IconButtonDefaults.iconButtonColors(
+                    containerColor = Color.White.copy(alpha = 0.14f),
+                    contentColor = Color.White,
+                ),
+        ) {
+            Icon(Icons.Default.Remove, contentDescription = stringResource(R.string.gpx_decrease_coordinate_step))
+        }
+        IconButton(
+            enabled = step != CoordinateStep.TENTH,
+            onClick = { onStepChange(step.previous()) },
+            colors =
+                IconButtonDefaults.iconButtonColors(
+                    containerColor = Color.White.copy(alpha = 0.14f),
+                    contentColor = Color.White,
+                ),
+        ) {
+            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.gpx_increase_coordinate_step))
+        }
+    }
+}
+
+@Composable
+private fun RouteEndpointSourceSelector(
+    selected: RouteEndpointSource,
+    onSelected: (RouteEndpointSource) -> Unit,
+    modifier: Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RouteSegmentButton(
+            modifier = Modifier.weight(1f),
+            text = stringResource(RouteEndpointSource.CURRENT_LOCATION.titleRes),
+            selected = selected == RouteEndpointSource.CURRENT_LOCATION,
+            onClick = { onSelected(RouteEndpointSource.CURRENT_LOCATION) },
+        )
+        RouteSegmentButton(
+            modifier = Modifier.weight(1f),
+            text = stringResource(RouteEndpointSource.COORDINATES.titleRes),
+            selected = selected == RouteEndpointSource.COORDINATES,
+            onClick = { onSelected(RouteEndpointSource.COORDINATES) },
+        )
+    }
+}
+
+@Composable
+@Suppress("LongParameterList", "LongMethod")
+internal fun CoordinateTextEntryDialog(
+    visible: Boolean,
+    title: String,
+    initialValue: String,
+    isLatitude: Boolean,
+    onConfirm: (Double) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val resources = LocalResources.current
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var draftValue by remember(initialValue) { mutableStateOf(initialValue) }
+    var errorMessage by remember(initialValue) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
+    WearFormDialog(
+        visible = visible,
+        title = title,
+        onDismiss = onDismiss,
+        backgroundColor = Color.Black.copy(alpha = 0.92f),
+    ) { formTokens ->
+        BasicTextField(
+            value = draftValue,
+            onValueChange = {
+                draftValue = it.take(24)
+                errorMessage = null
+            },
+            singleLine = true,
+            textStyle = TextStyle(color = Color.White, textAlign = TextAlign.Center),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            modifier =
+                formTokens.controlModifier
+                    .focusRequester(focusRequester)
+                    .background(Color(0xFF1F1F1F), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = formTokens.textFieldVerticalPadding),
+        )
+        errorMessage?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Button(
+            onClick = {
+                val parsed = draftValue.trim().toDoubleOrNull()
+                when {
+                    parsed == null || !parsed.isFinite() ->
+                        errorMessage =
+                            resources.getString(R.string.gpx_enter_a_number)
+                    isLatitude && parsed !in -90.0..90.0 ->
+                        errorMessage =
+                            resources.getString(R.string.gpx_latitude_90_to_90)
+                    else -> onConfirm(if (isLatitude) parsed else normalizeLongitude(parsed))
+                }
+            },
+            modifier = formTokens.controlModifier.heightIn(min = formTokens.buttonMinHeight),
+        ) {
+            Text(stringResource(R.string.download_apply))
+        }
+        Button(
+            onClick = onDismiss,
+            modifier = formTokens.controlModifier.heightIn(min = formTokens.buttonMinHeight),
+            colors =
+                ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                ),
+        ) {
+            Text(stringResource(R.string.common_back))
+        }
+    }
+}
+
+@Composable
+@Suppress("LongParameterList")
 internal fun CoordinateValueEditorRow(
     label: String,
-    value: Double,
+    value: Double?,
+    onEdit: () -> Unit,
     onDecrease: () -> Unit,
     onIncrease: () -> Unit,
     modifier: Modifier = Modifier,
@@ -792,14 +1038,17 @@ internal fun CoordinateValueEditorRow(
                     contentColor = Color.White,
                 ),
         ) {
-            Icon(Icons.Default.Remove, contentDescription = "Decrease $label")
+            Icon(Icons.Default.Remove, contentDescription = stringResource(R.string.gpx_decrease, label))
         }
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).clickable(onClick = onEdit),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(label, style = MaterialTheme.typography.labelMedium)
-            Text(formatCoordinateValue(value), style = MaterialTheme.typography.bodySmall)
+            Text(
+                value?.let(::formatCoordinateValue) ?: stringResource(R.string.gpx_not_set),
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         IconButton(
             onClick = onIncrease,
@@ -809,7 +1058,7 @@ internal fun CoordinateValueEditorRow(
                     contentColor = Color.White,
                 ),
         ) {
-            Icon(Icons.Default.Add, contentDescription = "Increase $label")
+            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.gpx_increase, label))
         }
     }
 }
@@ -835,70 +1084,85 @@ internal fun createModeIcon(mode: RouteCreateMode): ImageVector =
         RouteCreateMode.ACTIVE_GPX_END_TO_HERE -> Icons.Default.Loop
     }
 
-internal fun routeToolsHintText(options: RouteToolOptions): String =
+internal fun routeToolsHintText(
+    options: RouteToolOptions,
+    resources: Resources,
+): String =
     when {
         options.toolKind == RouteToolKind.CREATE &&
             options.createMode == RouteCreateMode.MULTI_POINT_CHAIN -> {
-            "Pick one point at a time and build the route step by step."
+            resources.getString(R.string.gpx_pick_one_point_at_a_time_and_build_the_route_step_by_step)
         }
 
         options.toolKind == RouteToolKind.CREATE &&
             options.createMode == RouteCreateMode.SEARCH -> {
-            "Search enabled offline POIs and route from current location."
+            resources.getString(R.string.gpx_search_enabled_offline_pois_and_route_from_current_location)
         }
 
         options.toolKind == RouteToolKind.CREATE &&
             options.createMode == RouteCreateMode.COORDINATES -> {
-            "Set the destination coordinates, then create the route."
+            resources.getString(R.string.gpx_set_the_route_endpoints_then_create_the_route)
         }
 
         options.toolKind == RouteToolKind.CREATE &&
             options.createMode == RouteCreateMode.LOOP_AROUND_HERE -> {
-            "Choose target, shape, and where the loop should start."
+            resources.getString(R.string.gpx_choose_target_shape_and_where_the_loop_should_start)
         }
 
         options.toolKind == RouteToolKind.MODIFY -> {
-            "Tap an action to start editing on the map."
+            resources.getString(R.string.gpx_tap_an_action_to_start_editing_on_the_map)
         }
 
         else -> {
-            "Tap an action to start on the map."
+            resources.getString(R.string.gpx_tap_an_action_to_start_on_the_map)
         }
     }
 
-internal fun RouteToolOptions.seedCoordinateTarget(seed: LatLong?): RouteToolOptions {
-    if (coordinateLatitude != null && coordinateLongitude != null) return this
-    val fallback = seed ?: return this
-    return copy(
-        coordinateLatitude = fallback.latitude,
-        coordinateLongitude = fallback.longitude,
-    )
-}
-
-internal fun RouteToolOptions.coordinatesSummary(): String {
-    val latitude = coordinateLatitude
-    val longitude = coordinateLongitude
-    return if (latitude == null || longitude == null) {
-        "Use map center"
-    } else {
-        formatCoordinateValue(latitude) + ", " + formatCoordinateValue(longitude)
+private fun RouteToolOptions.coordinateValue(field: CoordinateEntryField): Double? =
+    when (field) {
+        CoordinateEntryField.START_LATITUDE -> startCoordinateLatitude
+        CoordinateEntryField.START_LONGITUDE -> startCoordinateLongitude
+        CoordinateEntryField.DESTINATION_LATITUDE -> destinationCoordinateLatitude
+        CoordinateEntryField.DESTINATION_LONGITUDE -> destinationCoordinateLongitude
     }
-}
 
-internal fun poiSearchSummary(state: PoiSearchUiState): String =
+private fun RouteToolOptions.withCoordinateValue(
+    field: CoordinateEntryField,
+    value: Double,
+): RouteToolOptions =
+    when (field) {
+        CoordinateEntryField.START_LATITUDE -> copy(startCoordinateLatitude = value)
+        CoordinateEntryField.START_LONGITUDE -> copy(startCoordinateLongitude = value)
+        CoordinateEntryField.DESTINATION_LATITUDE -> copy(destinationCoordinateLatitude = value)
+        CoordinateEntryField.DESTINATION_LONGITUDE -> copy(destinationCoordinateLongitude = value)
+    }
+
+internal fun poiSearchSummary(
+    state: PoiSearchUiState,
+    resources: Resources,
+): String =
     when {
-        state.isLoading -> "Searching..."
+        state.isLoading -> resources.getString(R.string.gpx_searching)
         !state.errorMessage.isNullOrBlank() -> state.errorMessage
-        state.results.isNotEmpty() -> "${state.results.size} result(s)"
-        state.query.isNotBlank() -> "Search again"
-        else -> "Enabled .poi files"
+        state.results.isNotEmpty() ->
+            resources.getQuantityString(
+                R.plurals.download_result_s,
+                state.results.size,
+                state.results.size,
+            )
+        state.query.isNotBlank() -> resources.getString(R.string.gpx_search_again)
+        else -> resources.getString(R.string.gpx_enabled_poi_files)
     }
 
 internal fun formatCoordinateValue(value: Double): String = String.format("%.5f", value)
 
 internal fun normalizeLongitude(value: Double): Double {
-    var normalized = value
-    while (normalized < -180.0) normalized += 360.0
-    while (normalized > 180.0) normalized -= 360.0
-    return normalized
+    check(value.isFinite()) { "Longitude must be finite" }
+    val remainder = value % 360.0
+    return when {
+        remainder > 180.0 -> remainder - 360.0
+        remainder < -180.0 -> remainder + 360.0
+        remainder == -180.0 && value > 0.0 -> 180.0
+        else -> remainder
+    }
 }

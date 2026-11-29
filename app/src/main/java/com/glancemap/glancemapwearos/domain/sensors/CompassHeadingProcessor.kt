@@ -2,29 +2,32 @@ package com.glancemap.glancemapwearos.domain.sensors
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 
 internal class CompassHeadingProcessor {
+    @Suppress("LongParameterList") // This adapter intentionally forwards the existing smoothing callbacks.
     fun launch(
         scope: CoroutineScope,
-        rawHeadingFlow: MutableStateFlow<Float?>,
+        rawHeadingFlow: SharedFlow<SensorRawHeadingSample>,
         settleWindowMs: Long,
         getStartAtMs: () -> Long,
+        getNowElapsedMs: () -> Long,
         getHeadingRelockUntilElapsedMs: () -> Long,
-        consumeResetSmoothingRequested: () -> Boolean,
+        consumeResetSmoothingRequested: (SensorRawHeadingSample) -> Boolean,
         getDisplayedHeading: () -> Float,
-        publishDisplayedHeading: (Float) -> Unit,
+        isRawSampleCurrent: (SensorRawHeadingSample) -> Boolean,
+        publishDisplayedHeading: (Float, SensorRawHeadingSample) -> Unit,
         getPendingBootstrapRawSamplesToIgnore: () -> Int,
-        setPendingBootstrapRawSamplesToIgnore: (Int) -> Unit,
+        setPendingBootstrapRawSamplesToIgnore: (SensorRawHeadingSample, Int) -> Unit,
         getPendingStartupBogusSamplesToIgnore: () -> Int,
-        setPendingStartupBogusSamplesToIgnore: (Int) -> Unit,
+        setPendingStartupBogusSamplesToIgnore: (SensorRawHeadingSample, Int) -> Unit,
         getPendingStartupHeadingPublishesToMask: () -> Int,
-        setPendingStartupHeadingPublishesToMask: (Int) -> Unit,
+        setPendingStartupHeadingPublishesToMask: (SensorRawHeadingSample, Int) -> Unit,
         getStartupStabilizationUntilElapsedMs: () -> Long,
         getStartupHeadingPublishMaskUntilElapsedMs: () -> Long,
         isUsingRotationVector: () -> Boolean,
         isUsingHeadingSensor: () -> Boolean,
-        updateInferredHeadingAccuracy: (Int) -> Unit,
+        updateInferredHeadingAccuracy: (SensorRawHeadingSample, Int) -> Unit,
         logDiagnostics: (String) -> Unit,
     ): Job =
         launchCompassSmoothingJob(
@@ -32,9 +35,11 @@ internal class CompassHeadingProcessor {
             rawHeadingFlow = rawHeadingFlow,
             settleWindowMs = settleWindowMs,
             getStartAtMs = getStartAtMs,
+            getNowElapsedMs = getNowElapsedMs,
             getHeadingRelockUntilElapsedMs = getHeadingRelockUntilElapsedMs,
             consumeResetSmoothingRequested = consumeResetSmoothingRequested,
             getDisplayedHeading = getDisplayedHeading,
+            isRawSampleCurrent = isRawSampleCurrent,
             publishDisplayedHeading = publishDisplayedHeading,
             getPendingBootstrapRawSamplesToIgnore = getPendingBootstrapRawSamplesToIgnore,
             setPendingBootstrapRawSamplesToIgnore = setPendingBootstrapRawSamplesToIgnore,

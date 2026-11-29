@@ -1,5 +1,6 @@
 package com.glancemap.glancemapwearos.presentation.features.navigate
 
+import android.content.res.Resources
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -8,9 +9,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalResources
+import com.glancemap.glancemapwearos.R
+import com.glancemap.glancemapwearos.core.service.diagnostics.CompassDeepTraceDiagnostics
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
+import com.glancemap.glancemapwearos.core.service.diagnostics.ScreenOffActivityDiagnostics
 import com.glancemap.glancemapwearos.core.service.diagnostics.isCompassTelemetryCaptureActive
 import com.glancemap.glancemapwearos.core.service.location.model.LocationScreenState
+import com.glancemap.glancemapwearos.core.service.location.model.isInteractive
 import com.glancemap.glancemapwearos.domain.sensors.COMPASS_TELEMETRY_TAG
 import com.glancemap.glancemapwearos.domain.sensors.CompassMagneticQuality
 import com.glancemap.glancemapwearos.domain.sensors.CompassRenderState
@@ -23,28 +29,29 @@ import java.util.Locale
 
 @Composable
 internal fun rememberMarkerMotionDebugOverlayLabel(
-    gpsDebugTelemetry: Boolean,
-    gpsDebugTelemetryPopupEnabled: Boolean,
-    offlineMode: Boolean,
+    refreshEnabled: Boolean,
     renderState: CompassRenderState,
     renderedHeadingDeg: Float,
 ): String? {
+    val resources = LocalResources.current
     var markerMotionDebugOverlayLabel by remember { mutableStateOf<String?>(null) }
     val latestRenderState by rememberUpdatedState(renderState)
     val latestRenderedHeadingDeg by rememberUpdatedState(renderedHeadingDeg)
-    LaunchedEffect(gpsDebugTelemetry, gpsDebugTelemetryPopupEnabled, offlineMode) {
-        if (!gpsDebugTelemetry || !gpsDebugTelemetryPopupEnabled || offlineMode) {
+    LaunchedEffect(refreshEnabled) {
+        if (!refreshEnabled) {
             markerMotionDebugOverlayLabel = null
             return@LaunchedEffect
         }
 
         while (isActive) {
+            ScreenOffActivityDiagnostics.recordDebugOverlayTick()
             markerMotionDebugOverlayLabel =
-                MarkerMotionTelemetry.latestSnapshot().overlayLabel() +
+                MarkerMotionTelemetry.latestSnapshot().overlayLabel(resources) +
                 "\n" +
                 compassIntegrityDebugOverlayLabel(
                     renderState = latestRenderState,
                     renderedHeadingDeg = latestRenderedHeadingDeg,
+                    resources = resources,
                 )
             delay(250L)
         }
@@ -52,11 +59,30 @@ internal fun rememberMarkerMotionDebugOverlayLabel(
     return markerMotionDebugOverlayLabel
 }
 
+internal fun shouldRefreshMarkerMotionDebugOverlay(
+    gpsDebugTelemetry: Boolean,
+    gpsDebugTelemetryPopupEnabled: Boolean,
+    offlineMode: Boolean,
+    screenState: LocationScreenState,
+): Boolean =
+    gpsDebugTelemetry &&
+        gpsDebugTelemetryPopupEnabled &&
+        !offlineMode &&
+        screenState.isInteractive
+
 internal fun compassIntegrityDebugOverlayLabel(
     renderState: CompassRenderState,
     renderedHeadingDeg: Float,
+    resources: Resources,
 ): String {
-    val display = compassDisplayedHeadingDebugState(renderState, renderedHeadingDeg)
+    val state = compassDisplayedHeadingDebugState(renderState, renderedHeadingDeg)
+    val display =
+        when (state) {
+            "held/frozen anchor" -> resources.getString(R.string.debug_held_frozen_anchor)
+            "live trusted" -> resources.getString(R.string.debug_live_trusted)
+            "degraded/live" -> resources.getString(R.string.debug_degraded_live)
+            else -> state
+        }
     return "I:${renderState.trackingState.name}(${renderState.trackingReason.telemetryToken})\n" +
         "F:${renderState.magneticFieldUt.formatDebugOrNa(1)}µT M:${renderState.magneticQuality.telemetryToken} " +
         "Q:${if (renderState.quarantineActive) "yes" else "no"}\n" +
@@ -115,6 +141,13 @@ internal fun reportCompassIssueNow(
             "magneticFieldUt=${renderState.magneticFieldUt.formatDebugOrNa(1)} " +
             "quarantine=${renderState.quarantineActive} " +
             "display=${compassDisplayedHeadingDebugState(renderState, renderedHeadingDeg)}",
+    )
+    CompassDeepTraceDiagnostics.recordMarker(
+        type = "heading_looks_wrong",
+        detail =
+            "provider=${renderState.providerType.name} source=${renderState.headingSource.telemetryToken} " +
+                "target=${renderState.headingDeg.formatDebug(1)} rendered=${renderedHeadingDeg.formatDebug(1)}",
+        atElapsedMs = nowElapsedMs,
     )
 }
 

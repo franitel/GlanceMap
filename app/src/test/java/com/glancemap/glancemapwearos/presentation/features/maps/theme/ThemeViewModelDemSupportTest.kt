@@ -67,6 +67,20 @@ class ThemeViewModelDemSupportTest {
     }
 
     @Test
+    fun markedUnavailableTileDoesNotNeedAnotherNetworkRequest() {
+        val root = Files.createTempDirectory("dem-unavailable-marker").toFile()
+        File(root, "N46/N46E006.hgt.missing").apply {
+            parentFile?.mkdirs()
+            writeText("missing_upstream")
+        }
+
+        assertTrue(isDemTileMarkedUnavailable(root, "N46E006"))
+        assertFalse(isDemTileMarkedUnavailable(root, "N46E007"))
+
+        root.deleteRecursively()
+    }
+
+    @Test
     fun socketTimeoutIsNotMarkedOfflineWhenInternetIsAvailable() {
         val networkUnavailable =
             classifyDemFailureAsNetworkUnavailable(
@@ -97,20 +111,6 @@ class ThemeViewModelDemSupportTest {
             )
 
         assertTrue(networkUnavailable)
-    }
-
-    @Test
-    fun timeoutFailureGetsFriendlyRetryMessage() {
-        val message =
-            buildDemFailureMessage(
-                throwable = SocketTimeoutException("Read timed out"),
-                networkUnavailable = false,
-            )
-
-        assertEquals(
-            "DEM download timed out. Retry when the watch internet connection is stable.",
-            message,
-        )
     }
 
     @Test

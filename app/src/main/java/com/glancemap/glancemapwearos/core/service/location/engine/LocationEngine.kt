@@ -95,10 +95,6 @@ internal class LocationEngine(
         }
     }
 
-    fun updateSatelliteInfo(satellitesVisible: Int, satellitesUsedInFix: Int, acquisitionState: String) {
-        gpsSignalTracker.updateSatelliteInfo(satellitesVisible, satellitesUsedInFix, acquisitionState)
-    }
-
     fun updateEnvironmentWarning(
         warning: GpsEnvironmentWarning,
         nowElapsedMs: Long,

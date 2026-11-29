@@ -1,8 +1,10 @@
 package com.glancemap.glancemapwearos.presentation.features.poi
 
+import android.content.res.Resources
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.maps.GeoBounds
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
 import com.glancemap.glancemapwearos.data.repository.PoiCategory
@@ -138,6 +140,7 @@ data class PoiSearchUiState(
 )
 
 class PoiViewModel(
+    private val resources: Resources,
     private val poiRepository: PoiRepository,
     private val userPoiRepository: UserPoiRepository,
     private val settingsRepository: SettingsRepository,
@@ -180,8 +183,15 @@ class PoiViewModel(
     private val _offlineSearchUiState = MutableStateFlow(PoiSearchUiState())
     val offlineSearchUiState: StateFlow<PoiSearchUiState> = _offlineSearchUiState.asStateFlow()
     private var poiSearchJob: Job? = null
-    private var poiFilesReloadJob: Job? = null
     private var hasLoadedPoiFiles = false
+    private val poiReloadCoordinator =
+        PoiReloadCoordinator(
+            scope = viewModelScope,
+            reload = ::reloadFromDisk,
+            onFailure = { error ->
+                DebugTelemetry.log("POI", "event=reload_failed type=${error.javaClass.simpleName}")
+            },
+        )
 
     private val selectedMapPath: StateFlow<String?> =
         settingsRepository.selectedMapPath
@@ -224,8 +234,7 @@ class PoiViewModel(
         collapseAll: Boolean = false,
         forceRefresh: Boolean = false,
     ) {
-        val currentJob = poiFilesReloadJob
-        if (currentJob?.isActive == true) {
+        if (poiReloadCoordinator.isLoading && !forceRefresh) {
             DebugTelemetry.log(
                 "POI",
                 "event=reload_skip reason=$reason skipReason=in_progress collapseAll=$collapseAll",
@@ -240,10 +249,10 @@ class PoiViewModel(
             )
             return
         }
-        poiFilesReloadJob =
-            viewModelScope.launch {
-                reloadFromDisk(reason = reason, collapseAll = collapseAll)
-            }
+        if (poiReloadCoordinator.isLoading) {
+            DebugTelemetry.log("POI", "event=reload_queued reason=$reason collapseAll=$collapseAll")
+        }
+        poiReloadCoordinator.request(reason = reason, collapseAll = collapseAll)
     }
 
     fun toggleExpanded(path: String) {
@@ -473,7 +482,9 @@ class PoiViewModel(
                             points.map { point ->
                                 PoiCategoryPreviewPointUiState(
                                     id = point.id,
-                                    name = point.name?.takeIf { it.isNotBlank() } ?: "Unnamed POI",
+                                    name =
+                                        point.name?.takeIf { it.isNotBlank() }
+                                            ?: resources.getString(R.string.gpx_unnamed_poi),
                                     type = point.type,
                                     lat = point.lat,
                                     lon = point.lon,
@@ -485,7 +496,7 @@ class PoiViewModel(
                     PoiCategoryPreviewUiState(
                         isLoading = false,
                         isLoaded = true,
-                        errorMessage = "Unable to load POI.",
+                        errorMessage = resources.getString(R.string.poi_unable_to_load_poi),
                     )
                 }
 
@@ -564,7 +575,7 @@ class PoiViewModel(
                     PoiCategoryCountUiState(
                         isLoading = false,
                         isLoaded = true,
-                        errorMessage = "Unable to load counts.",
+                        errorMessage = resources.getString(R.string.poi_unable_to_load_counts),
                     )
                 }
 
@@ -596,7 +607,7 @@ class PoiViewModel(
             _categoryCounts.update { counts ->
                 counts.filterKeys { key -> key.filePath != path }
             }
-            reloadFromDisk(reason = "delete")
+            requestPoiFilesReload(reason = "delete", forceRefresh = true)
         }
     }
 
@@ -650,7 +661,7 @@ class PoiViewModel(
             _offlineSearchUiState.value =
                 PoiSearchUiState(
                     query = normalizedQuery,
-                    errorMessage = "Type at least 2 letters.",
+                    errorMessage = resources.getString(R.string.gpx_type_at_least_2_letters),
                 )
             return
         }
@@ -660,7 +671,7 @@ class PoiViewModel(
             _offlineSearchUiState.value =
                 PoiSearchUiState(
                     query = normalizedQuery,
-                    errorMessage = "Enable a POI source first.",
+                    errorMessage = resources.getString(R.string.gpx_enable_a_poi_source_first),
                 )
             return
         }
@@ -729,7 +740,7 @@ class PoiViewModel(
                         PoiSearchUiState(
                             query = normalizedQuery,
                             isLoading = false,
-                            errorMessage = "No offline POI found.",
+                            errorMessage = resources.getString(R.string.gpx_no_offline_poi_found),
                         )
                     } else {
                         PoiSearchUiState(
@@ -794,23 +805,22 @@ class PoiViewModel(
             markers
         }
 
-    private suspend fun reloadFromDisk(
-        reason: String,
-        collapseAll: Boolean = false,
-    ) {
+    private suspend fun reloadFromDisk(request: PoiReloadRequest) {
         val startedAtElapsedMs = SystemClock.elapsedRealtime()
+        val startedAtUptimeMs = SystemClock.uptimeMillis()
         var listedFileCount = -1
         var importedFileCount = -1
         val showBlockingLoading = _poiFiles.value.none { file -> !isUserPoiPath(file.path) }
         DebugTelemetry.log(
             "POI",
-            "event=reload_start reason=$reason collapseAll=$collapseAll previousFiles=${_poiFiles.value.size} " +
+            "event=reload_start reason=${request.reason} collapseAll=${request.collapseAll} " +
+                "previousFiles=${_poiFiles.value.size} " +
                 "blockingOverlay=$showBlockingLoading",
         )
         _isLoadingPoiFiles.value = showBlockingLoading
         try {
             val previousExpanded =
-                if (collapseAll) {
+                if (request.collapseAll) {
                     emptyMap()
                 } else {
                     _poiFiles.value.associate { it.path to it.isExpanded }
@@ -827,6 +837,14 @@ class PoiViewModel(
             val (importedFiles, coverageAreas) = loadImportedPoiFiles(files, previousExpanded)
             importedFileCount = importedFiles.size
 
+            if (!poiReloadCoordinator.isCurrent(request)) {
+                DebugTelemetry.log(
+                    "POI",
+                    "event=reload_stale reason=${request.reason} generation=${request.generation}",
+                )
+                return
+            }
+
             val syntheticUserFile =
                 buildUserPoiFileUiState(
                     isExpanded = previousExpanded[USER_POI_SOURCE_PATH] ?: false,
@@ -841,9 +859,10 @@ class PoiViewModel(
         } finally {
             _isLoadingPoiFiles.value = false
             val durationMs = SystemClock.elapsedRealtime() - startedAtElapsedMs
+            val uptimeMs = SystemClock.uptimeMillis() - startedAtUptimeMs
             DebugTelemetry.log(
                 "POI",
-                "event=reload_complete reason=$reason durationMs=$durationMs " +
+                "event=reload_complete reason=${request.reason} durationMs=$durationMs uptimeMs=$uptimeMs " +
                     "listedFiles=$listedFileCount importedFiles=$importedFileCount " +
                     "visibleFiles=${_poiFiles.value.size}",
             )

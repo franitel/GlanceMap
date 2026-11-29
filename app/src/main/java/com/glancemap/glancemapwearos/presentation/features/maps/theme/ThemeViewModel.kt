@@ -3,16 +3,18 @@
 package com.glancemap.glancemapwearos.presentation.features.maps.theme
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import android.os.SystemClock
+import android.content.res.Resources
+import android.os.PowerManager
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.maps.Dem3CoverageUtils
 import com.glancemap.glancemapwearos.core.maps.DemSignatureStore
 import com.glancemap.glancemapwearos.core.maps.DemSource
 import com.glancemap.glancemapwearos.core.service.diagnostics.DemDownloadDiagnostics
+import com.glancemap.glancemapwearos.core.service.transfer.runtime.DownloadNetworkLease
+import com.glancemap.glancemapwearos.core.service.transfer.runtime.TransferLockManager
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
 import com.glancemap.glancemapwearos.data.repository.maps.theme.ThemeRepository
 import com.glancemap.glancemapwearos.domain.model.maps.theme.ThemeListItem
@@ -28,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +76,12 @@ data class DemMapReadiness(
     val hasAnyTerrain: Boolean,
     val selectedSource: DemSource,
     val usesFallbackTerrain: Boolean,
+    val requiredTiles: Int,
+    val availableTiles: Int,
+    val isCoverageKnown: Boolean,
+    val selectedAvailableTiles: Int,
+    val selectedCoverageKnown: Boolean,
+    val fallbackAvailableTiles: Int,
 )
 
 internal fun demDownloadProgressPercent(
@@ -124,7 +133,8 @@ class ThemeViewModel(
         private const val DEM_TILE_MAX_ATTEMPTS = 3
         private const val DEM_TILE_RETRY_BASE_DELAY_MS = 1_500L
         private const val DEM_INTERNET_WAIT_TIMEOUT_MS = 8_000L
-        private const val DEM_INTERNET_RECHECK_MS = 500L
+        private const val DEM_SERVICE_TIMEOUT = "DEM foreground service timed out"
+        private const val DEM_DOWNLOAD_WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1_000L
     }
 
     private val appContext: Context = context.applicationContext
@@ -132,6 +142,9 @@ class ThemeViewModel(
     private val _demDownloadUiState = MutableStateFlow(DemDownloadUiState())
     val demDownloadUiState: StateFlow<DemDownloadUiState> = _demDownloadUiState.asStateFlow()
     private var demDownloadJob: Job? = null
+    private val demDownloadLockManager by lazy { TransferLockManager(appContext) }
+    private var demDownloadWakeLock: PowerManager.WakeLock? = null
+    private var demDownloadNetwork: DownloadNetworkLease? = null
 
     @Volatile
     private var activeDemConnection: HttpURLConnection? = null
@@ -151,10 +164,47 @@ class ThemeViewModel(
                 initialValue = emptyList(),
             )
 
+    /** Whether the 3D hiking theme is the selected map theme (2D and 3D). */
+    val hiking3dThemeSelected: StateFlow<Boolean> =
+        themeItems
+            .map { items ->
+                items.any {
+                    it is ThemeListItem.ThemeOption && it.id == MapsforgeThemeCatalog.HIKING_3D_THEME_ID && it.selected
+                }
+            }.stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = false,
+            )
+
+    /** Shortcut under the 3D switch: selects the 3D hiking theme, or restores the previous theme. */
+    fun setHiking3dThemeEnabled(enabled: Boolean) {
+        viewModelScope.launch { themeRepository.setHiking3dThemeEnabled(enabled) }
+    }
+
     fun setTheme(themeId: String) {
         viewModelScope.launch {
             Log.d("Theme", "setTheme called with: $themeId")
             themeRepository.setTheme(themeId)
+        }
+    }
+
+    // The filesystem/provider boundary must surface a short error without leaking implementation details.
+    @Suppress("TooGenericExceptionCaught")
+    fun deleteExternalPackage(
+        packageId: String,
+        onComplete: (String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                themeRepository.deleteExternalPackage(packageId)
+                onComplete(null)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "theme_delete_failed package=$packageId", error)
+                onComplete(context.getString(R.string.map_theme_files_could_not_be_removed_try_again))
+            }
         }
     }
 
@@ -319,131 +369,199 @@ class ThemeViewModel(
 
     fun downloadDemForMap(mapPath: String?) {
         if (_demDownloadUiState.value.isDownloading) return
+        if (mapPath.isNullOrBlank()) {
+            DemDownloadDiagnostics.record("start_rejected", "reason=no_map_selected")
+            _demDownloadUiState.value =
+                DemDownloadUiState(
+                    statusMessage = context.getString(R.string.dem_no_map_selected_select_a_map_first),
+                    lastCompletedAtMillis = System.currentTimeMillis(),
+                )
+            return
+        }
+        _demDownloadUiState.value =
+            DemDownloadUiState(
+                isDownloading = true,
+                activeMapPath = mapPath,
+                statusMessage = context.getString(R.string.dem_checking_watch_internet),
+            )
+        runCatching { StandaloneDemDownloadForegroundService.start(appContext, mapPath) }
+            .onFailure(::reportDemDownloadServiceFailure)
+    }
 
-        demDownloadJob =
-            viewModelScope.launch {
-                try {
-                    if (mapPath.isNullOrBlank()) {
-                        DemDownloadDiagnostics.record(
-                            event = "start_rejected",
-                            detail = "reason=no_map_selected",
-                        )
-                        _demDownloadUiState.value =
-                            DemDownloadUiState(
-                                activeMapPath = null,
-                                statusMessage = "No map selected. Select a .map first.",
-                                lastCompletedAtMillis = System.currentTimeMillis(),
-                            )
-                        return@launch
-                    }
-
-                    val selectedMapFile = File(mapPath)
-                    if (!selectedMapFile.exists()) {
-                        DemDownloadDiagnostics.record(
-                            event = "start_rejected",
-                            detail = "reason=map_missing path=${mapPath.demDiagValue()}",
-                        )
-                        _demDownloadUiState.value =
-                            DemDownloadUiState(
-                                activeMapPath = null,
-                                statusMessage = "Selected map not found on watch.",
-                                lastCompletedAtMillis = System.currentTimeMillis(),
-                            )
-                        return@launch
-                    }
-
-                    _demDownloadUiState.value =
-                        DemDownloadUiState(
-                            isDownloading = true,
-                            activeMapPath = mapPath,
-                            statusMessage = "Checking watch internet...",
-                        )
-
-                    if (!waitForWatchInternetConnection()) {
-                        DemDownloadDiagnostics.record(
-                            event = "start_rejected",
-                            detail = "reason=no_internet path=${mapPath.demDiagValue()}",
-                        )
-                        _demDownloadUiState.value =
-                            DemDownloadUiState(
-                                isDownloading = false,
-                                activeMapPath = null,
-                                networkUnavailable = true,
-                                statusMessage = DEM_NO_INTERNET_MESSAGE,
-                                lastCompletedAtMillis = System.currentTimeMillis(),
-                            )
-                        return@launch
-                    }
-
-                    _demDownloadUiState.value =
-                        _demDownloadUiState.value.copy(
-                            statusMessage = "Reading map area...",
-                        )
-
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            downloadDemForMapInternal(selectedMapFile)
-                        }
-                    }.onSuccess { result ->
-                        _demDownloadUiState.value =
-                            DemDownloadUiState(
-                                isDownloading = false,
-                                activeMapPath = null,
-                                totalTiles = result.totalTiles,
-                                processedTiles = result.processedTiles,
-                                downloadedTiles = result.downloadedTiles,
-                                skippedTiles = result.skippedTiles,
-                                missingTiles = result.missingTiles,
-                                failedTiles = result.failedTiles,
-                                networkUnavailable = result.networkUnavailable,
-                                statusMessage = result.statusMessage,
-                                lastCompletedAtMillis = System.currentTimeMillis(),
-                            )
-                    }.onFailure { error ->
-                        if (error is CancellationException) {
-                            DemDownloadDiagnostics.record(
-                                event = "cancelled",
-                                detail = "path=${mapPath.demDiagValue()}",
-                            )
-                            _demDownloadUiState.value =
-                                DemDownloadUiState(
-                                    isDownloading = false,
-                                    activeMapPath = null,
-                                    statusMessage = "Elevation download cancelled.",
-                                    lastCompletedAtMillis = System.currentTimeMillis(),
-                                )
-                            return@onFailure
-                        }
-                        Log.e(TAG, "DEM download failed", error)
-                        val networkUnavailable =
-                            classifyDemFailureAsNetworkUnavailable(
-                                throwable = error,
-                                internetAvailableNow = hasWatchInternetConnection(),
-                            )
-                        _demDownloadUiState.value =
-                            DemDownloadUiState(
-                                isDownloading = false,
-                                activeMapPath = null,
-                                networkUnavailable = networkUnavailable,
-                                statusMessage = buildDemFailureMessage(error, networkUnavailable),
-                                lastCompletedAtMillis = System.currentTimeMillis(),
-                            )
-                    }
-                } finally {
-                    activeDemConnection = null
-                    demDownloadJob = null
-                }
+    internal suspend fun runDemDownloadForMap(
+        mapPath: String,
+        network: DownloadNetworkLease,
+    ) {
+        val owner = coroutineContext[Job]
+        demDownloadJob?.takeIf { it !== owner }?.join()
+        demDownloadJob = owner
+        demDownloadNetwork = network
+        try {
+            if (mapPath.isNullOrBlank()) {
+                DemDownloadDiagnostics.record(
+                    event = "start_rejected",
+                    detail = "reason=no_map_selected",
+                )
+                _demDownloadUiState.value =
+                    DemDownloadUiState(
+                        activeMapPath = null,
+                        statusMessage =
+                            context.resources.getString(
+                                R.string.dem_no_map_selected_select_a_map_first,
+                            ),
+                        lastCompletedAtMillis = System.currentTimeMillis(),
+                    )
+                return
             }
+
+            val selectedMapFile = File(mapPath)
+            if (!selectedMapFile.exists()) {
+                DemDownloadDiagnostics.record(
+                    event = "start_rejected",
+                    detail = "reason=map_missing path=${mapPath.demDiagValue()}",
+                )
+                _demDownloadUiState.value =
+                    DemDownloadUiState(
+                        activeMapPath = null,
+                        statusMessage =
+                            context.resources.getString(
+                                R.string.dem_selected_map_not_found_on_watch,
+                            ),
+                        lastCompletedAtMillis = System.currentTimeMillis(),
+                    )
+                return
+            }
+
+            _demDownloadUiState.value =
+                DemDownloadUiState(
+                    isDownloading = true,
+                    activeMapPath = mapPath,
+                    statusMessage = context.resources.getString(R.string.dem_checking_watch_internet),
+                )
+
+            if (!waitForWatchInternetConnection()) {
+                DemDownloadDiagnostics.record(
+                    event = "start_rejected",
+                    detail = "reason=no_internet path=${mapPath.demDiagValue()}",
+                )
+                _demDownloadUiState.value =
+                    DemDownloadUiState(
+                        isDownloading = false,
+                        activeMapPath = null,
+                        networkUnavailable = true,
+                        statusMessage =
+                            context.getString(
+                                R.string.maps_dem_internet_required,
+                            ),
+                        lastCompletedAtMillis = System.currentTimeMillis(),
+                    )
+                return
+            }
+
+            _demDownloadUiState.value =
+                _demDownloadUiState.value.copy(
+                    statusMessage = context.resources.getString(R.string.dem_reading_map_area),
+                )
+            val source = settingsRepository.demSource.first()
+            acquireDemDownloadKeepAlive(source)
+
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    downloadDemForMapInternal(selectedMapFile, source)
+                }
+            }.onSuccess { result ->
+                _demDownloadUiState.value =
+                    DemDownloadUiState(
+                        isDownloading = false,
+                        activeMapPath = null,
+                        totalTiles = result.totalTiles,
+                        processedTiles = result.processedTiles,
+                        downloadedTiles = result.downloadedTiles,
+                        skippedTiles = result.skippedTiles,
+                        missingTiles = result.missingTiles,
+                        failedTiles = result.failedTiles,
+                        networkUnavailable = result.networkUnavailable,
+                        statusMessage = result.statusMessage,
+                        lastCompletedAtMillis = System.currentTimeMillis(),
+                    )
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                Log.e(TAG, "DEM download failed", error)
+                val networkUnavailable =
+                    classifyDemFailureAsNetworkUnavailable(
+                        throwable = error,
+                        internetAvailableNow = hasWatchInternetConnection(),
+                    )
+                _demDownloadUiState.value =
+                    DemDownloadUiState(
+                        isDownloading = false,
+                        activeMapPath = null,
+                        networkUnavailable = networkUnavailable,
+                        statusMessage =
+                            buildDemFailureMessage(
+                                error,
+                                networkUnavailable,
+                                resources = context.resources,
+                            ),
+                        lastCompletedAtMillis = System.currentTimeMillis(),
+                    )
+            }
+        } catch (error: CancellationException) {
+            publishDemCancellation(error)
+            throw error
+        } finally {
+            activeDemConnection = null
+            releaseDemDownloadKeepAlive()
+            demDownloadNetwork = null
+            demDownloadJob = null
+        }
     }
 
     fun cancelDemDownload() {
-        val job = demDownloadJob ?: return
+        if (!_demDownloadUiState.value.isDownloading) return
         DemDownloadDiagnostics.record(
             event = "cancel_requested",
             detail = "path=${_demDownloadUiState.value.activeMapPath.orEmpty().demDiagValue()}",
         )
+        StandaloneDemDownloadForegroundService.cancel(appContext)
+    }
+
+    internal fun cancelActiveDemDownload(
+        timedOut: Boolean = false,
+        expectedJob: Job? = null,
+    ) {
+        if (expectedJob != null && demDownloadJob !== expectedJob) return
         activeDemConnection?.disconnect()
-        job.cancel(CancellationException("DEM download cancelled"))
+        val reason = if (timedOut) DEM_SERVICE_TIMEOUT else "DEM download cancelled"
+        demDownloadJob?.cancel(CancellationException(reason))
+        if (demDownloadJob == null && _demDownloadUiState.value.isDownloading) {
+            publishDemCancellation(CancellationException(reason))
+        }
+    }
+
+    private fun publishDemCancellation(error: CancellationException) {
+        DemDownloadDiagnostics.record("cancelled", "reason=${error.message.orEmpty().demDiagValue()}")
+        val message =
+            if (error.message == DEM_SERVICE_TIMEOUT) {
+                R.string.dem_dem_download_timed_out_retry_when_the_watch_internet_connection_is_sta
+            } else {
+                R.string.dem_elevation_download_cancelled
+            }
+        _demDownloadUiState.value =
+            DemDownloadUiState(
+                statusMessage = context.getString(message),
+                lastCompletedAtMillis = System.currentTimeMillis(),
+            )
+    }
+
+    internal fun reportDemDownloadServiceFailure(error: Throwable) {
+        Log.e(TAG, "DEM download service failed", error)
+        DemDownloadDiagnostics.record("service_failed", "error=${error.javaClass.simpleName}")
+        _demDownloadUiState.value =
+            DemDownloadUiState(
+                statusMessage = context.getString(R.string.maps_dem_download_failed),
+                lastCompletedAtMillis = System.currentTimeMillis(),
+            )
     }
 
     suspend fun demReadinessForMap(mapPath: String?): DemMapReadiness =
@@ -461,6 +579,12 @@ class ThemeViewModel(
                         hasAnyTerrain = false,
                         selectedSource = selectedSource,
                         usesFallbackTerrain = false,
+                        requiredTiles = 0,
+                        availableTiles = 0,
+                        isCoverageKnown = false,
+                        selectedAvailableTiles = 0,
+                        selectedCoverageKnown = false,
+                        fallbackAvailableTiles = 0,
                     )
             val selectedCoverage =
                 Dem3CoverageUtils.coverageForMap(
@@ -479,10 +603,22 @@ class ThemeViewModel(
                 hasAnyTerrain = runtimeCoverage.availableTiles > 0,
                 selectedSource = selectedSource,
                 usesFallbackTerrain = runtimeCoverage.isReady && !selectedCoverage.isReady,
+                requiredTiles = runtimeCoverage.requiredTiles,
+                availableTiles = runtimeCoverage.availableTiles,
+                isCoverageKnown = runtimeCoverage.isCoverageKnown,
+                selectedAvailableTiles = selectedCoverage.availableTiles,
+                selectedCoverageKnown = selectedCoverage.isCoverageKnown,
+                fallbackAvailableTiles =
+                    (runtimeCoverage.availableTiles - selectedCoverage.availableTiles).coerceAtLeast(0),
             )
         }
 
-    private suspend fun downloadDemForMapInternal(selectedMapFile: File): DemDownloadResult {
+    // This is the validated per-tile state machine; extracting it purely for Detekt would obscure its boundaries.
+    @Suppress("CyclomaticComplexMethod")
+    private suspend fun downloadDemForMapInternal(
+        selectedMapFile: File,
+        source: DemSource,
+    ): DemDownloadResult {
         val tileIds =
             Dem3CoverageUtils
                 .requiredTileIdsForMap(selectedMapFile)
@@ -490,7 +626,9 @@ class ThemeViewModel(
                 ?: run {
                     DemDownloadDiagnostics.record(
                         event = "complete",
-                        detail = "status=map_area_failed path=${selectedMapFile.absolutePath.demDiagValue()}",
+                        detail =
+                            "source=${source.id} status=map_area_failed " +
+                                "path=${selectedMapFile.absolutePath.demDiagValue()}",
                     )
                     return DemDownloadResult(
                         totalTiles = 0,
@@ -500,21 +638,23 @@ class ThemeViewModel(
                         missingTiles = 0,
                         failedTiles = 0,
                         networkUnavailable = false,
-                        statusMessage = "Failed reading selected map area.",
+                        statusMessage = context.resources.getString(R.string.dem_failed_reading_selected_map_area),
                     )
                 }
 
         DemDownloadDiagnostics.record(
             event = "start",
             detail =
-                "path=${selectedMapFile.absolutePath.demDiagValue()} totalTiles=${tileIds.size} " +
+                "source=${source.id} path=${selectedMapFile.absolutePath.demDiagValue()} totalTiles=${tileIds.size} " +
                     "firstTile=${tileIds.firstOrNull().orEmpty()} lastTile=${tileIds.lastOrNull().orEmpty()}",
         )
 
         if (tileIds.isEmpty()) {
             DemDownloadDiagnostics.record(
                 event = "complete",
-                detail = "status=no_tiles path=${selectedMapFile.absolutePath.demDiagValue()}",
+                detail =
+                    "source=${source.id} status=no_tiles " +
+                        "path=${selectedMapFile.absolutePath.demDiagValue()}",
             )
             return DemDownloadResult(
                 totalTiles = 0,
@@ -524,11 +664,10 @@ class ThemeViewModel(
                 missingTiles = 0,
                 failedTiles = 0,
                 networkUnavailable = false,
-                statusMessage = "No DEM tiles required for this map.",
+                statusMessage = context.resources.getString(R.string.dem_no_dem_tiles_required_for_this_map),
             )
         }
 
-        val source = demSource.value
         val outputRoot = getDemOutputRoot(source)
         outputRoot.mkdirs()
 
@@ -583,10 +722,31 @@ class ThemeViewModel(
                     )
                     DemDownloadDiagnostics.record(
                         event = "tile_skipped",
-                        detail = "tile=$tileId index=$processed total=${tileIds.size} reason=already_valid",
+                        detail =
+                            "source=${source.id} tile=$tileId index=$processed total=${tileIds.size} " +
+                                "reason=already_valid",
                     )
                     continue
                 }
+            }
+
+            if (isDemTileMarkedUnavailable(outputRoot, tileId)) {
+                missing += 1
+                processedTiles = processed
+                publishCompletedDemTile(
+                    processedTiles = processedTiles,
+                    downloaded = downloaded,
+                    skipped = skipped,
+                    missing = missing,
+                    failed = failed,
+                )
+                DemDownloadDiagnostics.record(
+                    event = "tile_missing",
+                    detail =
+                        "source=${source.id} tile=$tileId index=$processed total=${tileIds.size} " +
+                            "reason=upstream_404_marked",
+                )
+                continue
             }
 
             val url = source.remoteUrl(tileId)
@@ -604,20 +764,22 @@ class ThemeViewModel(
                 downloaded += 1
                 DemDownloadDiagnostics.record(
                     event = "tile_downloaded",
-                    detail = "tile=$tileId index=$processed total=${tileIds.size}",
+                    detail = "source=${source.id} tile=$tileId index=$processed total=${tileIds.size}",
                 )
             } else if (outcome.missingUpstream) {
                 missing += 1
                 DemDownloadDiagnostics.record(
                     event = "tile_missing",
-                    detail = "tile=$tileId index=$processed total=${tileIds.size} reason=upstream_404",
+                    detail =
+                        "source=${source.id} tile=$tileId index=$processed total=${tileIds.size} " +
+                            "reason=upstream_404",
                 )
             } else {
                 failed += 1
                 DemDownloadDiagnostics.record(
                     event = "tile_failed",
                     detail =
-                        "tile=$tileId index=$processed total=${tileIds.size} " +
+                        "source=${source.id} tile=$tileId index=$processed total=${tileIds.size} " +
                             "networkUnavailable=${outcome.networkUnavailable}",
                 )
                 networkUnavailable = outcome.networkUnavailable
@@ -645,19 +807,34 @@ class ThemeViewModel(
                 missing = missing,
                 failed = failed,
                 remaining = remaining,
+                resources = context.resources,
             )
         val finalMessage =
             when {
                 networkUnavailable && remaining > 0 ->
-                    "No internet on watch. $downloaded downloaded, $skipped already on watch, $remaining remaining. Reconnect and retry to finish DEM."
+                    context.resources.getString(
+                        R.string.dem_no_internet_on_watch_downloaded_already_on_watch_remaining_reconnect_a,
+                        context.resources.getQuantityString(R.plurals.dem_downloaded_count, downloaded, downloaded),
+                        context.resources.getQuantityString(R.plurals.dem_already_present_count, skipped, skipped),
+                        context.resources.getQuantityString(R.plurals.dem_remaining_count, remaining, remaining),
+                    )
                 networkUnavailable ->
-                    DEM_NO_INTERNET_MESSAGE
+                    context.getString(
+                        R.string.maps_dem_internet_required,
+                    )
                 else -> summary
+            }
+        val hasUnfinishedTiles = failed > 0 || remaining > 0
+        val completionStatus =
+            when {
+                networkUnavailable || hasUnfinishedTiles -> "partial"
+                missing > 0 -> "complete_with_unavailable"
+                else -> "ready"
             }
         DemDownloadDiagnostics.record(
             event = "complete",
             detail =
-                "status=${if (failed == 0 && !networkUnavailable) "ready" else "partial"} " +
+                "source=${source.id} status=$completionStatus " +
                     "total=${tileIds.size} processed=$processedTiles downloaded=$downloaded skipped=$skipped " +
                     "missing=$missing failed=$failed remaining=$remaining networkUnavailable=$networkUnavailable " +
                     "message=${finalMessage.demDiagValue()}",
@@ -674,24 +851,6 @@ class ThemeViewModel(
         )
     }
 
-    private fun buildDemSummaryMessage(
-        downloaded: Int,
-        skipped: Int,
-        missing: Int,
-        failed: Int,
-        remaining: Int,
-    ): String =
-        when {
-            failed == 0 && (downloaded > 0 || skipped > 0 || missing > 0) ->
-                "DEM download successful."
-            downloaded == 0 && skipped == 0 && failed > 0 ->
-                "DEM download failed."
-            remaining > 0 ->
-                "DEM download incomplete. Retry to finish."
-            else ->
-                "DEM download incomplete."
-        }
-
     fun setDemSource(source: DemSource) {
         viewModelScope.launch {
             settingsRepository.setDemSource(source)
@@ -699,6 +858,36 @@ class ThemeViewModel(
     }
 
     private fun getDemOutputRoot(source: DemSource): File = Dem3CoverageUtils.demRootDir(appContext, source)
+
+    private fun acquireDemDownloadKeepAlive(source: DemSource) {
+        demDownloadWakeLock =
+            runCatching {
+                demDownloadLockManager.acquireWakeLock(
+                    tag = "GlanceMap:StandaloneDemDownload",
+                    timeoutMs = DEM_DOWNLOAD_WAKE_LOCK_TIMEOUT_MS,
+                )
+            }.getOrNull()
+        DemDownloadDiagnostics.record(
+            event = "keepalive_acquired",
+            detail =
+                "source=${source.id} partialWakeLock=${demDownloadWakeLock?.isHeld == true} " +
+                    "networkHeld=${demDownloadNetwork?.currentNetwork != null}",
+        )
+    }
+
+    private fun releaseDemDownloadKeepAlive() {
+        val wakeLock = demDownloadWakeLock
+        val wakeLockWasHeld = wakeLock?.isHeld == true
+        demDownloadWakeLock = null
+        wakeLock?.let { runCatching { demDownloadLockManager.releaseWakeLock(it) } }
+        if (wakeLock != null) {
+            DemDownloadDiagnostics.record(
+                event = "keepalive_released",
+                detail =
+                    "partialWakeLock=$wakeLockWasHeld",
+            )
+        }
+    }
 
     private fun publishCompletedDemTile(
         processedTiles: Int,
@@ -752,11 +941,17 @@ class ThemeViewModel(
             if (attemptNumber > 1) {
                 _demDownloadUiState.value =
                     _demDownloadUiState.value.copy(
-                        statusMessage = "Retrying download (attempt $attemptNumber/$DEM_TILE_MAX_ATTEMPTS)...",
+                        statusMessage =
+                            context.resources.getString(
+                                R.string.dem_retrying_download_attempt,
+                                attemptNumber,
+                                DEM_TILE_MAX_ATTEMPTS,
+                            ),
                     )
             }
 
-            if (!hasWatchInternetConnection()) {
+            val network = demDownloadNetwork?.awaitNetwork(DEM_INTERNET_WAIT_TIMEOUT_MS)
+            if (network == null) {
                 return DemTileDownloadOutcome(
                     success = false,
                     missingUpstream = false,
@@ -769,6 +964,7 @@ class ThemeViewModel(
                     downloadDemFile(
                         request =
                             DemDownloadRequest(
+                                sourceId = source.id,
                                 url = url,
                                 target = target,
                                 demRoot = getDemOutputRoot(source),
@@ -778,6 +974,7 @@ class ThemeViewModel(
                             activeDemConnection = connection
                         },
                         onProgress = ::publishCurrentDemTileProgress,
+                        openConnection = { url -> network.openConnection(url) as HttpURLConnection },
                     )
                     true
                 }.getOrElse { error ->
@@ -799,7 +996,7 @@ class ThemeViewModel(
                 DemDownloadDiagnostics.record(
                     event = "tile_attempt_failed",
                     detail =
-                        "processed=$processed total=$total attempt=$attemptNumber " +
+                        "source=${source.id} processed=$processed total=$total attempt=$attemptNumber " +
                             "error=${error.javaClass.simpleName} message=${error.message.orEmpty().demDiagValue()}",
                 )
             }
@@ -842,25 +1039,53 @@ class ThemeViewModel(
     }
 
     private suspend fun waitForWatchInternetConnection(): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + DEM_INTERNET_WAIT_TIMEOUT_MS
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (hasWatchInternetConnection()) {
-                return true
-            }
-            delay(DEM_INTERNET_RECHECK_MS)
-        }
-        return hasWatchInternetConnection()
+        val network = demDownloadNetwork?.awaitNetwork(DEM_INTERNET_WAIT_TIMEOUT_MS)
+        return network != null
     }
 
-    private fun hasWatchInternetConnection(): Boolean {
-        val connectivityManager =
-            appContext.getSystemService(ConnectivityManager::class.java)
-                ?: return false
-        val activeNetwork = connectivityManager.activeNetwork ?: return false
-        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
+    private fun hasWatchInternetConnection(): Boolean = demDownloadNetwork?.currentNetwork != null
 }
+
+// Keep the existing UI API; resource-backed defaults and labels do not change its inputs.
+@Suppress("LongParameterList")
+internal fun buildDemSummaryMessage(
+    downloaded: Int,
+    skipped: Int,
+    missing: Int,
+    failed: Int,
+    remaining: Int,
+    resources: Resources,
+): String =
+    when {
+        remaining > 0 ->
+            resources.getString(R.string.dem_dem_download_incomplete_retry_to_finish)
+        missing > 0 && failed > 0 ->
+            resources.getString(
+                R.string.dem_dem_download_incomplete_unavailable_failed,
+                resources.getQuantityString(R.plurals.dem_unavailable_count, missing, missing),
+                resources.getQuantityString(R.plurals.dem_failed_count, failed, failed),
+            )
+        missing > 0 ->
+            resources.getQuantityString(
+                R.plurals.dem_dem_download_complete_upstream_tiles_unavailable,
+                missing,
+                missing,
+            )
+        failed > 0 ->
+            resources.getQuantityString(R.plurals.dem_dem_download_incomplete_failed, failed, failed)
+        downloaded > 0 || skipped > 0 ->
+            resources.getString(R.string.dem_dem_download_successful)
+        else ->
+            resources.getString(R.string.dem_dem_download_incomplete)
+    }
+
+internal fun isDemTileMarkedUnavailable(
+    demRoot: File,
+    tileId: String,
+): Boolean =
+    Dem3CoverageUtils
+        .missingTileMarkerCandidates(demRoot = demRoot, tileId = tileId)
+        .any { marker -> marker.isFile }
 
 internal fun String.demDiagValue(): String =
     replace(Regex("\\s+"), "_")

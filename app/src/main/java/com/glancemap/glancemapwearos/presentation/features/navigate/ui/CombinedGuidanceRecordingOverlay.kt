@@ -8,6 +8,7 @@
 
 package com.glancemap.glancemapwearos.presentation.features.navigate
 
+import android.content.res.Resources
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -56,6 +58,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,7 +70,9 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.SwipeToDismissBox
 import androidx.wear.compose.material3.Text
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
+import com.glancemap.glancemapwearos.core.service.diagnostics.RecordingScreenOffDiagnostics
 import com.glancemap.glancemapwearos.data.repository.RECORDING_DASHBOARD_PAGE_SLOT_COUNT
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
 import com.glancemap.glancemapwearos.data.repository.TURN_BY_TURN_DASHBOARD_PAGE_SLOT_COUNT
@@ -74,7 +80,9 @@ import com.glancemap.glancemapwearos.data.repository.normalizeTurnByTurnDashboar
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.GuidanceMode
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.TurnByTurnGuidanceState
 import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingUiState
+import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingViewModel
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingDashboardSnapshot
+import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingDashboardStatisticsCache
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingFullscreenPageShell
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingStopPromptCard
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.buildRecordingDashboardSnapshot
@@ -82,6 +90,7 @@ import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.f
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.logRecordingDashboardPageChange
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.normalizedRecordingDashboardSlots
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.recordingMetricPickerOptionsForProfile
+import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.shouldUpdateRecordingDashboardPresentation
 import com.glancemap.glancemapwearos.presentation.features.settings.OptionPickerDialog
 import com.glancemap.glancemapwearos.presentation.ui.WearScreenSize
 import com.glancemap.glancemapwearos.presentation.ui.cappedFontScale
@@ -93,7 +102,7 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
     guidanceState: TurnByTurnGuidanceState,
     guidancePaused: Boolean,
     voiceGuidanceEnabled: Boolean,
-    recordingState: TraceRecordingUiState,
+    traceRecordingViewModel: TraceRecordingViewModel,
     metricSlots: List<String>,
     guidanceMetricSlots: List<String>,
     userWeightKg: Float,
@@ -108,6 +117,9 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
     actionPromptRequestToken: Long,
     compactPopupEnabled: Boolean,
     compactPopupSuppressed: Boolean,
+    elevationProgressRingEnabled: Boolean,
+    routeProgressRingSegments: List<RouteProgressRingSegment>,
+    isScreenInteractive: Boolean,
     suppressed: Boolean,
     onPauseGuidance: () -> Unit,
     onResumeGuidance: () -> Unit,
@@ -123,6 +135,8 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
     onGuidanceMetricSelected: (Int, String) -> Unit,
     onExpandedChange: (Boolean) -> Unit,
 ) {
+    val resources = LocalResources.current
+    val recordingState by traceRecordingViewModel.uiState.collectAsState()
     if ((!guidanceState.active && !guidancePaused) || (!recordingState.active && !recordingState.saving)) return
 
     var expanded by remember { mutableStateOf(false) }
@@ -151,13 +165,8 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
     var lastHandledExpandRequestToken by remember {
         mutableLongStateOf(expandRequestToken)
     }
+    val dashboardStatisticsCache = remember { RecordingDashboardStatisticsCache() }
 
-    LaunchedEffect(recordingState.active, recordingState.paused, recordingState.saving) {
-        while (isActive && (recordingState.active || recordingState.saving)) {
-            nowMillis = System.currentTimeMillis()
-            delay(1_000L)
-        }
-    }
     LaunchedEffect(suppressed) {
         if (suppressed) {
             expanded = false
@@ -207,7 +216,6 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
     DisposableEffect(Unit) {
         onDispose { onExpandedChange(false) }
     }
-    if (suppressed) return
 
     val sessionProfile = recordingState.activityProfile
     val slots = normalizedRecordingDashboardSlots(metricSlots, sessionProfile)
@@ -225,15 +233,82 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
         slots
             .drop(recordingPageIndex * RECORDING_DASHBOARD_PAGE_SLOT_COUNT)
             .take(RECORDING_DASHBOARD_PAGE_SLOT_COUNT)
-    val snapshot =
-        buildRecordingDashboardSnapshot(
-            state = recordingState,
-            nowMillis = nowMillis,
-            userWeightKg = userWeightKg,
-            backpackWeightKg = backpackWeightKg,
-            bikeWeightKg = bikeWeightKg,
-            activityProfile = sessionProfile,
+    val recordingPageVisible = pageIndex > guidanceMetricPageCount
+    val dashboardPresentationVisible =
+        shouldUpdateRecordingDashboardPresentation(
+            isScreenInteractive = isScreenInteractive,
+            suppressed = suppressed,
+            expandedTransitionCurrent = expandedVisibility.currentState && recordingPageVisible,
+            expandedTransitionTarget = expandedVisibility.targetState && recordingPageVisible,
+            expandedTransitionRunning = !expandedVisibility.isIdle,
+            stopPromptVisible = showStopPrompt,
         )
+    LaunchedEffect(recordingState.active, recordingState.paused, recordingState.saving, dashboardPresentationVisible) {
+        if (!dashboardPresentationVisible) return@LaunchedEffect
+        while (isActive && (recordingState.active || recordingState.saving)) {
+            RecordingScreenOffDiagnostics.recordDashboardTick()
+            nowMillis = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val recordedStatistics =
+        if (dashboardPresentationVisible) {
+            dashboardStatisticsCache.getOrBuild(
+                points = recordingState.points,
+                userWeightKg = userWeightKg,
+                backpackWeightKg = backpackWeightKg,
+                bikeWeightKg = bikeWeightKg,
+                activityProfile = sessionProfile,
+            )
+        } else {
+            null
+        }
+    val snapshot =
+        if (dashboardPresentationVisible) {
+            buildRecordingDashboardSnapshot(
+                state = recordingState,
+                nowMillis = nowMillis,
+                userWeightKg = userWeightKg,
+                backpackWeightKg = backpackWeightKg,
+                bikeWeightKg = bikeWeightKg,
+                activityProfile = sessionProfile,
+                recordedStatistics = checkNotNull(recordedStatistics),
+            )
+        } else {
+            null
+        }
+
+    if (showStopPrompt) {
+        RecordingStopPromptCard(
+            state = recordingState,
+            snapshot = snapshot,
+            isMetric = isMetric,
+            visible = dashboardPresentationVisible,
+            onDiscard = {
+                showStopPrompt = false
+                showActions = false
+                expanded = false
+                stopPromptPausedRecording = false
+                onDiscardRecording()
+            },
+            onSave = { title ->
+                showStopPrompt = false
+                showActions = false
+                expanded = false
+                stopPromptPausedRecording = false
+                onFinishRecording(title)
+            },
+            onCancel = {
+                showStopPrompt = false
+                if (stopPromptPausedRecording) {
+                    onResumeRecording()
+                }
+                stopPromptPausedRecording = false
+            },
+        )
+    }
+
+    if (suppressed || !isScreenInteractive) return
 
     AnimatedVisibility(
         visibleState = expandedVisibility,
@@ -250,6 +325,8 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
                     guidanceState = guidanceState,
                     guidancePaused = guidancePaused,
                     voiceGuidanceEnabled = voiceGuidanceEnabled,
+                    elevationProgressRingEnabled = elevationProgressRingEnabled,
+                    routeProgressRingSegments = routeProgressRingSegments,
                     recordingState = recordingState,
                     slots = visibleSlots,
                     guidanceMetricSlots = guidanceSlots,
@@ -347,42 +424,13 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
         )
     }
 
-    if (showStopPrompt) {
-        RecordingStopPromptCard(
-            state = recordingState,
-            snapshot = snapshot,
-            isMetric = isMetric,
-            onDiscard = {
-                showStopPrompt = false
-                showActions = false
-                expanded = false
-                stopPromptPausedRecording = false
-                onDiscardRecording()
-            },
-            onSave = { title ->
-                showStopPrompt = false
-                showActions = false
-                expanded = false
-                stopPromptPausedRecording = false
-                onFinishRecording(title)
-            },
-            onCancel = {
-                showStopPrompt = false
-                if (stopPromptPausedRecording) {
-                    onResumeRecording()
-                }
-                stopPromptPausedRecording = false
-            },
-        )
-    }
-
     if (metricPickerSlot != NO_SELECTED_SLOT) {
         val currentMetric = slots.getOrElse(metricPickerSlot) { SettingsRepository.RECORDING_METRIC_DISTANCE }
         OptionPickerDialog(
             visible = true,
-            title = "Choose measure",
+            title = stringResource(R.string.navigate_choose_measure),
             selectedValue = currentMetric,
-            options = recordingMetricPickerOptionsForProfile(sessionProfile),
+            options = recordingMetricPickerOptionsForProfile(sessionProfile, resources = resources),
             onDismiss = { metricPickerSlot = NO_SELECTED_SLOT },
             onSelect = { metricId ->
                 onMetricSelected(metricPickerSlot, metricId)
@@ -398,9 +446,13 @@ internal fun BoxScope.CombinedGuidanceRecordingOverlay(
         val slotIndex = guidanceMetricPickerSlot
         OptionPickerDialog(
             visible = true,
-            title = "Dashboard measure",
+            title = stringResource(R.string.navigate_dashboard_measure),
             selectedValue = guidanceSlots[slotIndex],
-            options = turnByTurnMetricPickerOptions,
+            options =
+                turnByTurnMetricPickerOptions
+                    .map { (value, labelRes) ->
+                        value to stringResource(labelRes)
+                    }.sortedBy { it.second.lowercase() },
             onDismiss = { guidanceMetricPickerSlot = NO_SELECTED_SLOT },
             onSelect = { metricId ->
                 onGuidanceMetricSelected(slotIndex, metricId)
@@ -422,6 +474,7 @@ private fun CombinedCompactPopup(
     onExpand: () -> Unit,
     onShowActions: () -> Unit,
 ) {
+    val resources = LocalResources.current
     val topPadding =
         when (screenSize) {
             WearScreenSize.LARGE -> 54.dp
@@ -501,9 +554,14 @@ private fun CombinedCompactPopup(
                     Text(
                         text =
                             if (guidancePaused) {
-                                "Paused"
+                                stringResource(R.string.navigate_paused)
                             } else {
-                                combinedGuidanceCompactText(guidanceState, isMetric, guideBackToRouteActive)
+                                combinedGuidanceCompactText(
+                                    guidanceState,
+                                    isMetric,
+                                    guideBackToRouteActive,
+                                    resources = resources,
+                                )
                             },
                         color = if (guidanceState.offRoute) COMBINED_OFF_ROUTE_AMBER else Color.White,
                         fontWeight = FontWeight.SemiBold,
@@ -523,13 +581,15 @@ private fun CombinedFullscreenDashboard(
     guidanceState: TurnByTurnGuidanceState,
     guidancePaused: Boolean,
     voiceGuidanceEnabled: Boolean,
+    elevationProgressRingEnabled: Boolean,
+    routeProgressRingSegments: List<RouteProgressRingSegment>,
     recordingState: TraceRecordingUiState,
     slots: List<String>,
     guidanceMetricSlots: List<String>,
     guidanceMetricPageCount: Int,
     pageIndex: Int,
     pageCount: Int,
-    snapshot: RecordingDashboardSnapshot,
+    snapshot: RecordingDashboardSnapshot?,
     screenSize: WearScreenSize,
     isMetric: Boolean,
     compassHeadingDeg: Float,
@@ -562,6 +622,8 @@ private fun CombinedFullscreenDashboard(
             state = guidanceState,
             isMetric = isMetric,
             showDetails = !guidanceState.offRoute || guideBackToRouteActive,
+            elevationProgressRingEnabled = elevationProgressRingEnabled,
+            routeProgressRingSegments = routeProgressRingSegments,
             modifier = Modifier.fillMaxSize(),
         )
         if (pageIndex == 0) {
@@ -593,7 +655,7 @@ private fun CombinedFullscreenDashboard(
         } else {
             CombinedRecordingPage(
                 slots = slots,
-                snapshot = snapshot,
+                snapshot = checkNotNull(snapshot),
                 screenSize = screenSize,
                 isMetric = isMetric,
                 onSlotLongPress = onSlotLongPress,
@@ -616,6 +678,7 @@ private fun CombinedGuidancePage(
     onGuideBackToRoute: () -> Unit,
     onDismissGuideBackPrompt: () -> Unit,
 ) {
+    val resources = LocalResources.current
     val contentWidthFraction =
         when (screenSize) {
             WearScreenSize.LARGE -> 0.78f
@@ -637,8 +700,12 @@ private fun CombinedGuidancePage(
     val showRouteProgressDetails = !state.offRoute || guideBackToRouteActive
     val combinedManeuverText =
         if (!paused && !state.offRoute && !guideBackToRouteActive) {
-            guidanceInstructionDistanceText(state, isMetric)?.let { distance ->
-                "$distance ${guidanceInstructionPrimaryText(state)}"
+            guidanceInstructionDistanceText(state, isMetric, resources = resources)?.let { distance ->
+                resources.getString(
+                    R.string.navigation_instruction_with_distance,
+                    distance,
+                    guidanceInstructionPrimaryText(state, resources = resources),
+                )
             }
         } else {
             null
@@ -711,9 +778,10 @@ private fun CombinedGuidancePage(
                 Text(
                     text =
                         if (paused) {
-                            "Paused"
+                            stringResource(R.string.navigate_paused)
                         } else {
-                            combinedManeuverText ?: combinedGuidancePrimaryText(state, guideBackToRouteActive)
+                            combinedManeuverText
+                                ?: combinedGuidancePrimaryText(state, guideBackToRouteActive, resources = resources)
                         },
                     color = if (state.offRoute) COMBINED_OFF_ROUTE_AMBER else Color.White,
                     fontWeight = FontWeight.Bold,
@@ -725,7 +793,13 @@ private fun CombinedGuidancePage(
                 )
                 if (paused || combinedManeuverText == null) {
                     Text(
-                        text = combinedGuidanceSecondaryText(state, isMetric, guideBackToRouteActive),
+                        text =
+                            combinedGuidanceSecondaryText(
+                                state,
+                                isMetric,
+                                guideBackToRouteActive,
+                                resources = resources,
+                            ),
                         color = Color.White.copy(alpha = 0.82f),
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
@@ -736,7 +810,7 @@ private fun CombinedGuidancePage(
                     )
                 }
                 if (showRouteProgressDetails) {
-                    guidanceTerrainPopupPresentation(state, isMetric)?.let { terrain ->
+                    guidanceTerrainPopupPresentation(state, isMetric, resources = resources)?.let { terrain ->
                         Spacer(modifier = Modifier.size(2.dp))
                         Text(
                             text = terrain.expandedText,
@@ -751,7 +825,7 @@ private fun CombinedGuidancePage(
                     }
                 }
                 if (showRouteProgressDetails) {
-                    guidanceFollowingText(state, isMetric)?.let { followingText ->
+                    guidanceFollowingText(state, isMetric, resources = resources)?.let { followingText ->
                         Spacer(modifier = Modifier.size(2.dp))
                         Text(
                             text = followingText,
@@ -768,13 +842,23 @@ private fun CombinedGuidancePage(
         }
         if (showGuideBackPrompt || showGuideBackShortcutConfirm) {
             GuidanceDecisionPromptCard(
-                title = "Route back?",
+                title = stringResource(R.string.navigate_route_back),
                 detail =
                     state.distanceToRouteMeters?.let {
-                        "${formatLiveDistanceLabel(it, isMetric)} from GPX"
-                    } ?: "Create route to GPX",
-                acceptText = "Guide",
-                dismissText = if (showGuideBackPrompt) "Ignore" else "Cancel",
+                        stringResource(
+                            R.string.navigate_from_gpx,
+                            formatLiveDistanceLabel(it, isMetric, resources = resources),
+                        )
+                    } ?: stringResource(R.string.navigate_create_route_to_gpx),
+                acceptText = stringResource(R.string.navigate_guide),
+                dismissText =
+                    if (showGuideBackPrompt) {
+                        stringResource(
+                            R.string.navigate_ignore,
+                        )
+                    } else {
+                        stringResource(R.string.common_cancel)
+                    },
                 onAccept = {
                     showGuideBackShortcutConfirm = false
                     DebugTelemetry.log(
@@ -846,19 +930,33 @@ private fun CombinedActionPrompt(
                 verticalArrangement = Arrangement.spacedBy((-4).dp),
             ) {
                 CompactActionRow(
-                    label = "Guide",
+                    label = stringResource(R.string.navigate_guide),
                     pauseIcon = if (guidancePaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                    pauseContentDescription = if (guidancePaused) "Resume guidance" else "Pause guidance",
+                    pauseContentDescription =
+                        if (guidancePaused) {
+                            stringResource(
+                                R.string.navigate_resume_guidance,
+                            )
+                        } else {
+                            stringResource(R.string.navigate_pause_guidance)
+                        },
                     onPauseResume = onPauseResumeGuidance,
-                    stopContentDescription = "Stop guidance",
+                    stopContentDescription = stringResource(R.string.navigate_stop_guidance),
                     onStop = onStopGuidance,
                 )
                 CompactActionRow(
-                    label = "REC",
+                    label = stringResource(R.string.common_rec),
                     pauseIcon = if (recordingPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                    pauseContentDescription = if (recordingPaused) "Resume recording" else "Pause recording",
+                    pauseContentDescription =
+                        if (recordingPaused) {
+                            stringResource(
+                                R.string.navigate_resume_recording,
+                            )
+                        } else {
+                            stringResource(R.string.navigate_pause_recording)
+                        },
                     onPauseResume = onPauseResumeRecording,
-                    stopContentDescription = "Stop recording",
+                    stopContentDescription = stringResource(R.string.navigate_stop_recording),
                     onStop = onStopRecording,
                 )
                 CompactCancelButton(onClick = onCancel)
@@ -963,7 +1061,7 @@ private fun CompactCancelButton(onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "Cancel",
+                text = stringResource(R.string.common_cancel),
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 9.sp,
                 lineHeight = 9.sp,
@@ -1004,7 +1102,7 @@ private fun CombinedGuideBackShortcut(
     ) {
         Icon(
             imageVector = Icons.Default.Route,
-            contentDescription = "Route back to GPX",
+            contentDescription = stringResource(R.string.navigate_route_back_to_gpx),
             tint = COMBINED_OFF_ROUTE_AMBER,
             modifier = Modifier.size(18.dp),
         )
@@ -1026,7 +1124,14 @@ private fun CombinedVoiceToggle(
     ) {
         Icon(
             imageVector = if (enabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-            contentDescription = if (enabled) "Turn voice off" else "Turn voice on",
+            contentDescription =
+                if (enabled) {
+                    stringResource(
+                        R.string.navigate_turn_voice_off,
+                    )
+                } else {
+                    stringResource(R.string.navigate_turn_voice_on)
+                },
             tint = if (enabled) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.62f),
             modifier = Modifier.size(17.dp),
         )
@@ -1036,17 +1141,18 @@ private fun CombinedVoiceToggle(
 private fun combinedGuidancePrimaryText(
     state: TurnByTurnGuidanceState,
     guideBackToRouteActive: Boolean,
+    resources: Resources,
 ): String =
     if (guideBackToRouteActive) {
-        "To route"
+        resources.getString(R.string.navigation_to_route)
     } else if (state.offRoute) {
-        "Off route"
+        resources.getString(R.string.navigate_off_route)
     } else {
         when (state.mode) {
-            GuidanceMode.WAITING_FOR_LOCATION -> "Waiting GPS"
-            GuidanceMode.TO_START -> "To start"
-            GuidanceMode.FOLLOW_ROUTE -> guidanceInstructionPrimaryText(state)
-            GuidanceMode.FINISHED -> "Finished"
+            GuidanceMode.WAITING_FOR_LOCATION -> resources.getString(R.string.navigation_waiting_gps)
+            GuidanceMode.TO_START -> resources.getString(R.string.navigation_to_start)
+            GuidanceMode.FOLLOW_ROUTE -> guidanceInstructionPrimaryText(state, resources = resources)
+            GuidanceMode.FINISHED -> resources.getString(R.string.navigation_finished)
         }
     }
 
@@ -1054,19 +1160,29 @@ private fun combinedGuidanceSecondaryText(
     state: TurnByTurnGuidanceState,
     isMetric: Boolean,
     guideBackToRouteActive: Boolean,
+    resources: Resources,
 ): String =
     if (guideBackToRouteActive) {
-        state.distanceToRouteMeters?.let { formatLiveDistanceLabel(it, isMetric) } ?: "Find route"
+        state.distanceToRouteMeters?.let { formatLiveDistanceLabel(it, isMetric, resources = resources) }
+            ?: resources.getString(R.string.navigation_find_route)
     } else if (state.offRoute) {
-        state.distanceToRouteMeters?.let { "${formatLiveDistanceLabel(it, isMetric)} from GPX" } ?: "Find route"
+        state.distanceToRouteMeters?.let {
+            resources.getString(
+                R.string.navigate_from_gpx,
+                formatLiveDistanceLabel(it, isMetric, resources = resources),
+            )
+        }
+            ?: resources.getString(R.string.navigation_find_route)
     } else {
         when (state.mode) {
-            GuidanceMode.WAITING_FOR_LOCATION -> state.trackTitle ?: "GPX guidance"
+            GuidanceMode.WAITING_FOR_LOCATION -> state.trackTitle ?: resources.getString(R.string.gpx_gpx_guidance)
             GuidanceMode.TO_START ->
-                state.distanceToStartMeters?.let { formatLiveDistanceLabel(it, isMetric) } ?: "Find the start"
+                state.distanceToStartMeters?.let { formatLiveDistanceLabel(it, isMetric, resources = resources) }
+                    ?: resources.getString(R.string.navigation_find_the_start)
             GuidanceMode.FOLLOW_ROUTE ->
-                guidanceInstructionDistanceText(state, isMetric) ?: "On route"
-            GuidanceMode.FINISHED -> state.trackTitle ?: "Route complete"
+                guidanceInstructionDistanceText(state, isMetric, resources = resources)
+                    ?: resources.getString(R.string.navigate_on_route)
+            GuidanceMode.FINISHED -> state.trackTitle ?: resources.getString(R.string.navigate_route_complete)
         }
     }
 
@@ -1074,18 +1190,31 @@ private fun combinedGuidanceCompactText(
     state: TurnByTurnGuidanceState,
     isMetric: Boolean,
     guideBackToRouteActive: Boolean,
+    resources: Resources,
 ): String =
     if (guideBackToRouteActive) {
-        state.distanceToRouteMeters?.let { "Route ${formatLiveDistanceLabel(it, isMetric)}" } ?: "To route"
+        state.distanceToRouteMeters?.let {
+            resources.getString(R.string.navigation_route, formatLiveDistanceLabel(it, isMetric, resources = resources))
+        }
+            ?: resources.getString(R.string.navigation_to_route)
     } else if (state.offRoute) {
-        state.distanceToRouteMeters?.let { "Off ${formatLiveDistanceLabel(it, isMetric)}" } ?: "Off route"
+        state.distanceToRouteMeters?.let {
+            resources.getString(R.string.navigation_off, formatLiveDistanceLabel(it, isMetric, resources = resources))
+        }
+            ?: resources.getString(R.string.navigate_off_route)
     } else {
         when (state.mode) {
-            GuidanceMode.WAITING_FOR_LOCATION -> "Waiting GPS"
+            GuidanceMode.WAITING_FOR_LOCATION -> resources.getString(R.string.navigation_waiting_gps)
             GuidanceMode.TO_START ->
-                state.distanceToStartMeters?.let { "Start ${formatLiveDistanceLabel(it, isMetric)}" } ?: "To start"
-            GuidanceMode.FOLLOW_ROUTE -> guidanceCompactInstructionText(state, isMetric)
-            GuidanceMode.FINISHED -> "Finished"
+                state.distanceToStartMeters?.let {
+                    resources.getString(
+                        R.string.navigation_start,
+                        formatLiveDistanceLabel(it, isMetric, resources = resources),
+                    )
+                }
+                    ?: resources.getString(R.string.navigation_to_start)
+            GuidanceMode.FOLLOW_ROUTE -> guidanceCompactInstructionText(state, isMetric, resources = resources)
+            GuidanceMode.FINISHED -> resources.getString(R.string.navigation_finished)
         }
     }
 

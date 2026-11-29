@@ -1,5 +1,6 @@
 package com.glancemap.glancemapwearos.presentation.features.gpx
 
+import android.content.res.Resources
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.presentation.formatting.DurationFormatter
 import com.glancemap.glancemapwearos.presentation.formatting.UnitFormatter
 import java.util.Locale
@@ -232,10 +234,14 @@ internal fun ElevationLeftScale(
     }
 }
 
+// Existing chart gesture and rendering state is intentionally co-located so their coordinate system stays aligned.
+@Suppress("LongParameterList", "LongMethod", "FunctionNaming")
 @Composable
 internal fun ElevationProfileChart(
     samples: List<ElevationSample>,
+    trackColor: Color,
     selectedIndex: Int,
+    locationDistanceMeters: Double?,
     onSelectIndex: (Int) -> Unit,
     viewport: ElevationViewport,
     plotTopInset: Dp,
@@ -361,9 +367,8 @@ internal fun ElevationProfileChart(
         for (i in 1..points.lastIndex) {
             val from = samples[drawingRange.first + i - 1]
             val to = samples[drawingRange.first + i]
-            val segmentType = classifySegment(from, to)
             drawLine(
-                color = segmentColor(segmentType),
+                color = elevationProfileSegmentColor(from, to, trackColor),
                 start = points[i - 1],
                 end = points[i],
                 strokeWidth = 2.5.dp.toPx(),
@@ -373,6 +378,19 @@ internal fun ElevationProfileChart(
 
         val selectedVisibleIndex = (selectedIndex - drawingRange.first).coerceIn(0, points.lastIndex)
         val cursorPoint = points[selectedVisibleIndex]
+        val locationPoint =
+            locationDistanceMeters
+                ?.takeIf { distance -> distance.isFinite() && distance in minDistance..maxDistance }
+                ?.let { distance ->
+                    elevationAtDistance(samples = samples, distance = distance)?.let { elevation ->
+                        Offset(
+                            x = (((distance - minDistance) / distanceRange).toFloat()) * size.width,
+                            y =
+                                plotBottomY -
+                                    (((elevation - minElevation) / elevationRange).toFloat() * plotHeight),
+                        )
+                    }
+                }
         val axisTickColor = Color.White.copy(alpha = 0.84f)
         drawLine(
             color = Color.White.copy(alpha = 0.56f),
@@ -404,8 +422,58 @@ internal fun ElevationProfileChart(
             radius = 2.2.dp.toPx(),
             center = cursorPoint,
         )
+        locationPoint?.let { point ->
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.84f),
+                radius = 5.4.dp.toPx(),
+                center = point,
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 4.2.dp.toPx(),
+                center = point,
+            )
+            drawCircle(
+                color = Color(0xFF0A84FF),
+                radius = 3.1.dp.toPx(),
+                center = point,
+            )
+        }
     }
 }
+
+internal fun elevationAtDistance(
+    samples: List<ElevationSample>,
+    distance: Double,
+): Double? =
+    when {
+        samples.isEmpty() || !distance.isFinite() -> null
+        else -> {
+            val afterIndex = samples.indexOfFirst { sample -> sample.distance >= distance }
+            when {
+                afterIndex <= 0 -> samples.first().elevation
+                afterIndex < 0 -> samples.last().elevation
+                else -> interpolateElevation(samples[afterIndex - 1], samples[afterIndex], distance)
+            }
+        }
+    }
+
+private fun interpolateElevation(
+    before: ElevationSample,
+    after: ElevationSample,
+    distance: Double,
+): Double {
+    val span = after.distance - before.distance
+    if (span <= 0.0) return after.elevation
+    val fraction = ((distance - before.distance) / span).coerceIn(0.0, 1.0)
+    return before.elevation + (after.elevation - before.elevation) * fraction
+}
+
+internal fun elevationProfileSegmentColor(
+    from: ElevationSample,
+    to: ElevationSample,
+    trackColor: Color? = null,
+): Color = if (to.gapBefore) Color.Gray else trackColor ?: segmentColor(classifySegment(from, to))
 
 private fun classifySegment(
     from: ElevationSample,
@@ -687,6 +755,7 @@ private fun findNearestSampleIndexInRange(
 internal fun formatDistanceScaleText(
     meters: Double,
     isMetric: Boolean,
+    resources: Resources,
 ): String {
     val value =
         if (isMetric) {
@@ -697,25 +766,27 @@ internal fun formatDistanceScaleText(
     val unit = if (isMetric) "km" else "mi"
 
     if (value < 0.05) {
-        return "0 $unit"
+        return resources.getString(R.string.gpx_0, unit)
     }
-    return String.format(Locale.getDefault(), "%.1f %s", value, unit)
+    return String.format(Locale.getDefault(), resources.getString(R.string.gpx_1f_s), value, unit)
 }
 
 internal fun formatElevationText(
     meters: Double,
     isMetric: Boolean,
+    resources: Resources,
 ): String {
     val (value, unit) = UnitFormatter.formatElevation(meters, isMetric)
-    return "$value $unit"
+    return resources.getString(R.string.common_value_unit, value, unit)
 }
 
 internal fun formatElevationCompactText(
     meters: Double,
     isMetric: Boolean,
+    resources: Resources,
 ): String {
     val (value, unit) = UnitFormatter.formatElevation(meters, isMetric)
-    return "$value$unit"
+    return resources.getString(R.string.common_compact_value_unit, value, unit)
 }
 
 internal fun formatElevationScaleTick(
@@ -731,4 +802,7 @@ internal fun formatElevationScaleTick(
     return String.format(Locale.getDefault(), "%,d", value.roundToInt())
 }
 
-internal fun formatDurationText(seconds: Double?): String = DurationFormatter.formatDurationShort(seconds)
+internal fun formatDurationText(
+    seconds: Double?,
+    resources: Resources,
+): String = DurationFormatter.formatDurationShort(seconds, resources = resources)

@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Health Services is loaded only on API 30+; older watches retain raw recording sensors. -->
+    <uses-sdk tools:overrideLibrary="androidx.health.services.client" />
 
     <uses-feature android:name="android.hardware.type.watch" />
     <uses-feature
@@ -19,7 +23,7 @@
         android:required="false" />
     <uses-feature
         android:name="android.hardware.sensor.compass"
-        android:required="true" />
+        android:required="false" />
     <uses-feature
         android:name="android.hardware.sensor.heartrate"
         android:required="false" />
@@ -52,7 +56,7 @@
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
-    <!-- Samsung WearOS requires this for optical heart rate sensor access -->
+    <!-- Samsung Wear HR sensors are guarded by Health Connect permission; needed for BPM during recording. -->
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -66,8 +70,15 @@
     <!-- Foreground service permissions -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
 
     <!-- Required for HTTP file transfer to phone on LAN/private IP -->
     <application
@@ -76,6 +87,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
+        android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault"
         android:usesCleartextTraffic="true">
@@ -90,6 +102,7 @@
 
         <activity
             android:name=".presentation.MainActivity"
+            android:configChanges="locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity="">
@@ -102,7 +115,11 @@
         <service
             android:name=".core.service.location.service.LocationService"
             android:foregroundServiceType="location"
-            android:stopWithTask="false"
+            android:exported="false" />
+
+        <service
+            android:name=".presentation.features.recording.health.RecordingHealthForegroundService"
+            android:foregroundServiceType="health"
             android:exported="false" />
 
         <service
@@ -111,7 +128,22 @@
             android:exported="false" />
 
         <service
+            android:name=".core.service.ChannelTransferForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <service
+            android:name=".core.service.transfer.ble.BleTransferService"
+            android:exported="true"
+            android:foregroundServiceType="connectedDevice" />
+
+        <service
             android:name=".presentation.features.download.OamDownloadForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <service
+            android:name=".presentation.features.maps.theme.StandaloneDemDownloadForegroundService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 
@@ -124,12 +156,6 @@
                 <action android:name="com.google.android.gms.wearable.BIND_LISTENER" />
             </intent-filter>
         </service>
-
-        <!-- BLE GATT server for GMS-free GPX transfer (GlanceMap Transfer Service) -->
-        <service
-            android:name=".core.service.transfer.ble.BleTransferService"
-            android:exported="true"
-            android:foregroundServiceType="connectedDevice" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

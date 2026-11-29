@@ -1,6 +1,9 @@
 package com.glancemap.glancemapwearos.presentation.features.navigate.guidance
 
+import androidx.annotation.StringRes
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.presentation.features.gpx.TrackPoint
+import com.glancemap.glancemapwearos.presentation.features.routetools.RouteToolArgumentException
 import org.mapsforge.core.model.LatLong
 import java.util.Locale
 import kotlin.math.abs
@@ -30,7 +33,8 @@ enum class RouteInstructionSource {
 
 data class RouteInstruction(
     val command: RouteInstructionCommand,
-    val message: String,
+    val message: String? = null,
+    @StringRes val messageRes: Int = command.messageRes,
     val latLong: LatLong,
     val trackPointIndex: Int,
     val distanceFromStartMeters: Double,
@@ -47,6 +51,8 @@ data class GpxGuidanceSession(
     val instructions: List<RouteInstruction>,
     val startReached: Boolean = false,
     val reversed: Boolean = false,
+    val cumulativeAscentMeters: List<Double> = emptyList(),
+    val cumulativeDescentMeters: List<Double> = emptyList(),
 )
 
 enum class GuidanceMode {
@@ -99,6 +105,7 @@ data class TurnByTurnGuidanceState(
     val recentManeuverTerrain: GuidanceTerrainConfirmation? = null,
     val alertSessionKey: String? = null,
     val alertGpsDeliveryIntervalMs: Long? = null,
+    val projectionSegmentsScanned: Int? = null,
 )
 
 data class GuidanceProjection(
@@ -126,6 +133,7 @@ data class GpxGuidanceTuning(
     val minInstructionAngleDegrees: Double = 25.0,
 )
 
+@Suppress("LongParameterList") // Keep the existing guidance builder API while adding profile distances.
 fun buildGpxGuidanceSession(
     trackId: String,
     trackTitle: String,
@@ -133,9 +141,21 @@ fun buildGpxGuidanceSession(
     startReached: Boolean = false,
     reversed: Boolean = false,
     tuning: GpxGuidanceTuning = GpxGuidanceTuning(),
+    cumulativeDistancesMeters: List<Double>? = null,
 ): GpxGuidanceSession {
-    require(trackPoints.size >= 2) { "The GPX does not contain enough points for guidance." }
-    val cumulative = buildCumulativeDistances(trackPoints.map { it.latLong })
+    require(trackPoints.size >= 2) {
+        throw RouteToolArgumentException(
+            R.string.gpx_the_gpx_does_not_contain_enough_points_for_guidance,
+            "The GPX does not contain enough points for guidance.",
+        )
+    }
+    val cumulative = cumulativeDistancesMeters ?: buildCumulativeDistances(trackPoints.map { it.latLong })
+    require(cumulative.size == trackPoints.size) {
+        throw RouteToolArgumentException(
+            R.string.navigation_the_cumulative_route_distances_must_match_the_track_points,
+            "The cumulative route distances must match the track points.",
+        )
+    }
     return GpxGuidanceSession(
         trackId = trackId,
         trackTitle = trackTitle,
@@ -182,10 +202,9 @@ fun computeTurnByTurnGuidanceState(
             offRoute = false,
         )
     }
-    val fullRouteElevation = remainingElevationMeters(session, 0.0)
-
     if (currentLocation == null) {
         val nextInstruction = session.instructions.firstOrNull()
+        val fullRouteElevation = remainingElevationMeters(session, 0.0)
         return TurnByTurnGuidanceState(
             active = true,
             mode = GuidanceMode.WAITING_FOR_LOCATION,
@@ -215,6 +234,7 @@ fun computeTurnByTurnGuidanceState(
     val start = session.trackPoints.first().latLong
     val distanceToStart = haversineMeters(currentLocation, start)
     if (!session.startReached && distanceToStart > tuning.startReachedDistanceMeters) {
+        val fullRouteElevation = remainingElevationMeters(session, 0.0)
         return TurnByTurnGuidanceState(
             active = true,
             mode = GuidanceMode.TO_START,
@@ -250,6 +270,7 @@ fun computeTurnByTurnGuidanceState(
                 projection = it,
             )
         }
+    val projectionSegmentsScanned = projection?.let { points.lastIndex }
     val distanceToRoute = projection?.distanceToRouteMeters
     val bearingToRoute = nearestRoutePoint?.let { bearingDegrees(currentLocation, it).toFloat() }
     val distanceFromStart = projection?.distanceFromStartMeters ?: 0.0
@@ -275,6 +296,7 @@ fun computeTurnByTurnGuidanceState(
             routeProgressFraction = 1f,
             offRoute = false,
             distanceFromStartMeters = session.totalDistanceMeters,
+            projectionSegmentsScanned = projectionSegmentsScanned,
             remainingAscentMeters = 0.0,
             remainingDescentMeters = 0.0,
         )
@@ -330,6 +352,7 @@ fun computeTurnByTurnGuidanceState(
         remainingDescentMeters = remainingElevation.second,
         nextSegmentTerrain = nextSegmentTerrain,
         recentManeuverTerrain = recentManeuverTerrain,
+        projectionSegmentsScanned = projectionSegmentsScanned,
     )
 }
 
@@ -417,26 +440,108 @@ private fun remainingElevationMeters(
     session: GpxGuidanceSession,
     distanceFromStartMeters: Double,
 ): Pair<Double?, Double?> {
-    val points = session.trackPoints
-    if (points.count { it.elevation?.isFinite() == true } < 2) return null to null
-    var ascent = 0.0
-    var descent = 0.0
-    for (index in 0 until points.lastIndex) {
-        val segmentStart = session.cumulativeDistancesMeters.getOrNull(index) ?: continue
-        val segmentEnd = session.cumulativeDistancesMeters.getOrNull(index + 1) ?: continue
-        if (segmentEnd <= distanceFromStartMeters) continue
-        val from = points[index].elevation?.takeIf(Double::isFinite) ?: continue
-        val to = points[index + 1].elevation?.takeIf(Double::isFinite) ?: continue
-        val segmentFraction =
-            if (distanceFromStartMeters > segmentStart && segmentEnd > segmentStart) {
-                ((segmentEnd - distanceFromStartMeters) / (segmentEnd - segmentStart)).coerceIn(0.0, 1.0)
-            } else {
-                1.0
-            }
-        val delta = (to - from) * segmentFraction
-        if (delta > 0.0) ascent += delta else descent += -delta
+    val hasElevationSnapshot = hasUsableElevationSnapshot(session)
+    val totalAscent = session.cumulativeAscentMeters.lastOrNull()?.takeIf(Double::isFinite)
+    val totalDescent = session.cumulativeDescentMeters.lastOrNull()?.takeIf(Double::isFinite)
+    val ascentAtDistance =
+        if (hasElevationSnapshot && totalAscent != null && totalDescent != null) {
+            interpolateCumulativeElevation(
+                cumulativeDistancesMeters = session.cumulativeDistancesMeters,
+                cumulativeElevationMeters = session.cumulativeAscentMeters,
+                distanceMeters = distanceFromStartMeters,
+                totalDistanceMeters = session.totalDistanceMeters,
+            )
+        } else {
+            null
+        }
+    val descentAtDistance =
+        if (hasElevationSnapshot && totalAscent != null && totalDescent != null) {
+            interpolateCumulativeElevation(
+                cumulativeDistancesMeters = session.cumulativeDistancesMeters,
+                cumulativeElevationMeters = session.cumulativeDescentMeters,
+                distanceMeters = distanceFromStartMeters,
+                totalDistanceMeters = session.totalDistanceMeters,
+            )
+        } else {
+            null
+        }
+
+    return when {
+        totalAscent == null -> null to null
+        totalDescent == null -> null to null
+        ascentAtDistance == null -> null to null
+        descentAtDistance == null -> null to null
+        else -> {
+            (totalAscent - ascentAtDistance).coerceAtLeast(0.0) to
+                (totalDescent - descentAtDistance).coerceAtLeast(0.0)
+        }
     }
-    return ascent to descent
+}
+
+private fun hasUsableElevationSnapshot(session: GpxGuidanceSession): Boolean =
+    when {
+        session.cumulativeDistancesMeters.isEmpty() -> false
+        session.cumulativeDistancesMeters.size != session.cumulativeAscentMeters.size -> false
+        session.cumulativeDistancesMeters.size != session.cumulativeDescentMeters.size -> false
+        else -> true
+    }
+
+private fun hasValidInterpolationInput(
+    cumulativeDistancesMeters: List<Double>,
+    cumulativeElevationMeters: List<Double>,
+    totalDistanceMeters: Double,
+): Boolean =
+    when {
+        cumulativeDistancesMeters.isEmpty() -> false
+        cumulativeDistancesMeters.size != cumulativeElevationMeters.size -> false
+        !totalDistanceMeters.isFinite() -> false
+        totalDistanceMeters < 0.0 -> false
+        else -> true
+    }
+
+private fun interpolateCumulativeElevation(
+    cumulativeDistancesMeters: List<Double>,
+    cumulativeElevationMeters: List<Double>,
+    distanceMeters: Double,
+    totalDistanceMeters: Double,
+): Double? {
+    val interpolated =
+        if (!hasValidInterpolationInput(cumulativeDistancesMeters, cumulativeElevationMeters, totalDistanceMeters)) {
+            null
+        } else {
+            val target = distanceMeters.coerceIn(0.0, totalDistanceMeters)
+            val upperIndex =
+                cumulativeDistancesMeters.binarySearch(target).let { result ->
+                    if (result >= 0) result else -result - 1
+                }
+            when {
+                upperIndex <= 0 -> cumulativeElevationMeters.firstOrNull()?.takeIf(Double::isFinite)
+                upperIndex >= cumulativeDistancesMeters.size ->
+                    cumulativeElevationMeters.lastOrNull()?.takeIf(Double::isFinite)
+                else -> {
+                    val startDistance = cumulativeDistancesMeters[upperIndex - 1]
+                    val endDistance = cumulativeDistancesMeters[upperIndex]
+                    val startElevation = cumulativeElevationMeters[upperIndex - 1]
+                    val endElevation = cumulativeElevationMeters[upperIndex]
+                    val hasFiniteValues =
+                        startDistance.isFinite() &&
+                            endDistance.isFinite() &&
+                            startElevation.isFinite() &&
+                            endElevation.isFinite()
+                    when {
+                        !hasFiniteValues -> null
+                        endDistance <= startDistance -> endElevation
+                        else -> {
+                            val fraction =
+                                ((target - startDistance) / (endDistance - startDistance))
+                                    .coerceIn(0.0, 1.0)
+                            startElevation + (endElevation - startElevation) * fraction
+                        }
+                    }
+                }
+            }
+        }
+    return interpolated
 }
 
 private const val NEXT_SEGMENT_TERRAIN_LOOK_AHEAD_METERS = 300.0
@@ -516,7 +621,7 @@ fun deriveGpxRouteInstructions(
         instructions +=
             RouteInstruction(
                 command = command,
-                message = command.message,
+                messageRes = command.messageRes,
                 latLong = points[index],
                 trackPointIndex = index,
                 distanceFromStartMeters = distanceAtPoint,
@@ -528,7 +633,7 @@ fun deriveGpxRouteInstructions(
     instructions +=
         RouteInstruction(
             command = RouteInstructionCommand.FINISH,
-            message = RouteInstructionCommand.FINISH.message,
+            messageRes = RouteInstructionCommand.FINISH.messageRes,
             latLong = points.last(),
             trackPointIndex = points.lastIndex,
             distanceFromStartMeters = cumulativeDistancesMeters.lastOrNull() ?: 0.0,
@@ -564,9 +669,9 @@ fun deriveHintedRouteInstructions(
         }
         val message =
             if (reverseDirection && command != hintedCommand) {
-                command.message
+                null
             } else {
-                hint.message?.toGuidanceMessage() ?: command.message
+                hint.message?.toGuidanceMessage()
             }
         instructions +=
             RouteInstruction(
@@ -589,7 +694,7 @@ fun deriveHintedRouteInstructions(
         instructions +=
             RouteInstruction(
                 command = RouteInstructionCommand.FINISH,
-                message = RouteInstructionCommand.FINISH.message,
+                messageRes = RouteInstructionCommand.FINISH.messageRes,
                 latLong = points.last(),
                 trackPointIndex = points.lastIndex,
                 distanceFromStartMeters = cumulativeDistancesMeters.lastOrNull() ?: 0.0,
@@ -830,17 +935,18 @@ private const val OFF_ROUTE_ENTRY_SAMPLE_COUNT = 2
 private const val OFF_ROUTE_RECOVERY_SAMPLE_COUNT = 2
 private const val OFF_ROUTE_STRONG_RECOVERY_THRESHOLD_FRACTION = 0.5
 
-val RouteInstructionCommand.message: String
+@get:StringRes
+val RouteInstructionCommand.messageRes: Int
     get() =
         when (this) {
-            RouteInstructionCommand.CONTINUE -> "Continue"
-            RouteInstructionCommand.SLIGHT_LEFT -> "Slight left"
-            RouteInstructionCommand.LEFT -> "Left"
-            RouteInstructionCommand.SHARP_LEFT -> "Sharp left"
-            RouteInstructionCommand.SLIGHT_RIGHT -> "Slight right"
-            RouteInstructionCommand.RIGHT -> "Right"
-            RouteInstructionCommand.SHARP_RIGHT -> "Sharp right"
-            RouteInstructionCommand.FINISH -> "Finish"
+            RouteInstructionCommand.CONTINUE -> R.string.common_continue
+            RouteInstructionCommand.SLIGHT_LEFT -> R.string.navigation_slight_left
+            RouteInstructionCommand.LEFT -> R.string.navigation_left
+            RouteInstructionCommand.SHARP_LEFT -> R.string.navigation_sharp_left
+            RouteInstructionCommand.SLIGHT_RIGHT -> R.string.navigation_slight_right
+            RouteInstructionCommand.RIGHT -> R.string.navigation_right
+            RouteInstructionCommand.SHARP_RIGHT -> R.string.navigation_sharp_right
+            RouteInstructionCommand.FINISH -> R.string.navigation_finish
         }
 
 private fun normalizeSignedDegrees(value: Double): Double {

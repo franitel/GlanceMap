@@ -3,6 +3,7 @@ package com.glancemap.glancemapwearos.presentation.features.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.glancemap.glancemapwearos.data.repository.HeartRateAlertSettings
+import com.glancemap.glancemapwearos.data.repository.MapFocusControl
 import com.glancemap.glancemapwearos.data.repository.RecordingProgressVibrationSettings
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
 import kotlinx.coroutines.flow.SharingStarted
@@ -41,6 +42,15 @@ class SettingsViewModel(
     val gpsInAmbientMode: StateFlow<Boolean> =
         settingsRepository.gpsInAmbientMode
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val wristRaiseWakeEnabled: StateFlow<Boolean> =
+        settingsRepository.wristRaiseWakeEnabled
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setWristRaiseWakeEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setWristRaiseWakeEnabled(enabled)
+        }
 
     val gpsDebugTelemetry: StateFlow<Boolean> =
         settingsRepository.gpsDebugTelemetry
@@ -110,19 +120,6 @@ class SettingsViewModel(
     fun setRecordingSampleIntervalSeconds(seconds: Int) =
         viewModelScope.launch {
             settingsRepository.setRecordingSampleIntervalSeconds(seconds)
-        }
-
-    val dynamicGpsInterval: StateFlow<Boolean> =
-        settingsRepository.dynamicGpsInterval
-            .stateIn(
-                viewModelScope,
-                SharingStarted.WhileSubscribed(5000),
-                true,
-            )
-
-    fun setDynamicGpsInterval(enabled: Boolean) =
-        viewModelScope.launch {
-            settingsRepository.setDynamicGpsInterval(enabled)
         }
 
     val recordingScreenOnFixedGpsIntervalSeconds: StateFlow<Int> =
@@ -490,6 +487,32 @@ class SettingsViewModel(
             settingsRepository.setTurnByTurnCompactPopupEnabled(enabled)
         }
 
+    val turnByTurnMapProgressEnabled: StateFlow<Boolean> =
+        settingsRepository.turnByTurnMapProgressEnabled
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                SettingsRepository.DEFAULT_TURN_BY_TURN_MAP_PROGRESS_ENABLED,
+            )
+
+    fun setTurnByTurnMapProgressEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setTurnByTurnMapProgressEnabled(enabled)
+        }
+
+    val turnByTurnElevationProgressRingEnabled: StateFlow<Boolean> =
+        settingsRepository.turnByTurnElevationProgressRingEnabled
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                SettingsRepository.DEFAULT_TURN_BY_TURN_ELEVATION_PROGRESS_RING_ENABLED,
+            )
+
+    fun setTurnByTurnElevationProgressRingEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setTurnByTurnElevationProgressRingEnabled(enabled)
+        }
+
     val turnByTurnOffRouteAlertThresholdMeters: StateFlow<Int> =
         settingsRepository.turnByTurnOffRouteAlertThresholdMeters
             .stateIn(
@@ -655,6 +678,19 @@ class SettingsViewModel(
             settingsRepository.setMapZoomButtonsMode(mode)
         }
 
+    val mapLabelSize: StateFlow<String> =
+        settingsRepository.mapLabelSize
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                SettingsRepository.MAP_LABEL_SIZE_DEFAULT,
+            )
+
+    fun setMapLabelSize(size: String) =
+        viewModelScope.launch {
+            settingsRepository.setMapLabelSize(size)
+        }
+
     val gpsAccuracyCircleEnabled: StateFlow<Boolean> =
         settingsRepository.gpsAccuracyCircleEnabled
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -799,6 +835,15 @@ class SettingsViewModel(
             settingsRepository.setNavigationMarkerAnchorMode(mode)
         }
 
+    val terrain3dEnabled: StateFlow<Boolean> =
+        settingsRepository.terrain3dEnabled
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setTerrain3dEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setTerrain3dEnabled(enabled)
+        }
+
     val liveElevation: StateFlow<Boolean> =
         settingsRepository.liveElevation
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -833,6 +878,19 @@ class SettingsViewModel(
     fun setCrownZoomEnabled(enabled: Boolean) =
         viewModelScope.launch {
             settingsRepository.setCrownZoomEnabled(enabled)
+        }
+
+    val mapPinchZoomEnabled: StateFlow<Boolean> =
+        settingsRepository.mapPinchZoomEnabled
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                SettingsRepository.DEFAULT_MAP_PINCH_ZOOM_ENABLED,
+            )
+
+    fun setMapPinchZoomEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setMapPinchZoomEnabled(enabled)
         }
 
     val crownZoomInverted: StateFlow<Boolean> =
@@ -932,7 +990,7 @@ class SettingsViewModel(
 
     val keepAppOpen: StateFlow<Boolean> =
         settingsRepository.keepAppOpen
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsRepository.DEFAULT_KEEP_APP_OPEN)
 
     fun setKeepAppOpen(enabled: Boolean) =
         viewModelScope.launch {
@@ -1286,6 +1344,50 @@ class SettingsViewModel(
             settingsRepository.setBackButtonExitsNavigation(enabled)
         }
 
+    val mapFocusVisibleControls: StateFlow<Set<MapFocusControl>> =
+        settingsRepository.mapFocusVisibleControls
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val mapFocusAutoEnabled: StateFlow<Boolean> =
+        settingsRepository.mapFocusAutoEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setMapFocusAutoEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setMapFocusAutoEnabled(enabled)
+        }
+
+    val mapFocusAutoDelaySeconds: StateFlow<Int> =
+        settingsRepository.mapFocusAutoDelaySeconds.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            SettingsRepository.MAP_FOCUS_AUTO_DELAY_DEFAULT_SECONDS,
+        )
+
+    fun setMapFocusAutoDelaySeconds(seconds: Int) =
+        viewModelScope.launch {
+            settingsRepository.setMapFocusAutoDelaySeconds(seconds)
+        }
+
+    fun setMapFocusControlVisible(
+        control: MapFocusControl,
+        visible: Boolean,
+    ) = viewModelScope.launch {
+        settingsRepository.setMapFocusControlVisible(control, visible)
+    }
+
+    val backButtonClosesApp: StateFlow<Boolean> =
+        settingsRepository.backButtonClosesApp
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                SettingsRepository.DEFAULT_BACK_BUTTON_CLOSES_APP,
+            )
+
+    fun setBackButtonClosesApp(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setBackButtonClosesApp(enabled)
+        }
+
     val poiIconSizePx: StateFlow<Int> =
         settingsRepository.poiIconSizePx
             .stateIn(
@@ -1319,6 +1421,19 @@ class SettingsViewModel(
     fun setPoiTapToCenterEnabled(enabled: Boolean) =
         viewModelScope.launch {
             settingsRepository.setPoiTapToCenterEnabled(enabled)
+        }
+
+    val poiMapLongPressActionsEnabled: StateFlow<Boolean> =
+        settingsRepository.poiMapLongPressActionsEnabled
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                SettingsRepository.DEFAULT_POI_MAP_LONG_PRESS_ACTIONS_ENABLED,
+            )
+
+    fun setPoiMapLongPressActionsEnabled(enabled: Boolean) =
+        viewModelScope.launch {
+            settingsRepository.setPoiMapLongPressActionsEnabled(enabled)
         }
 
     val linkGpxWaypointPoiFolders: StateFlow<Boolean> =

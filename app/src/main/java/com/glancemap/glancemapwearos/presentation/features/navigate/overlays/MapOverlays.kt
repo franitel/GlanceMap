@@ -5,24 +5,37 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalResources
+import com.glancemap.glancemapwearos.R
+import com.glancemap.glancemapwearos.core.service.diagnostics.ScreenOffActivityDiagnostics
 import com.glancemap.glancemapwearos.data.repository.PoiType
 import com.glancemap.glancemapwearos.data.repository.PoiViewport
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
+import com.glancemap.glancemapwearos.domain.sensors.CompassProviderType
 import com.glancemap.glancemapwearos.domain.sensors.CompassRenderState
 import com.glancemap.glancemapwearos.presentation.features.gpx.GpxInspectionUiState
 import com.glancemap.glancemapwearos.presentation.features.gpx.GpxTrackDetails
 import com.glancemap.glancemapwearos.presentation.features.gpx.InspectionABUiState
 import com.glancemap.glancemapwearos.presentation.features.gpx.InspectionAUiState
+import com.glancemap.glancemapwearos.presentation.features.maps.DisplayFrameLayerOwner
+import com.glancemap.glancemapwearos.presentation.features.maps.DisplayFrameMarker
 import com.glancemap.glancemapwearos.presentation.features.maps.GpxInspectionPopupA
 import com.glancemap.glancemapwearos.presentation.features.maps.GpxInspectionPopupAB
 import com.glancemap.glancemapwearos.presentation.features.maps.MapHolder
+import com.glancemap.glancemapwearos.presentation.features.maps.MapViewModel
 import com.glancemap.glancemapwearos.presentation.features.maps.RotatableMarker
 import com.glancemap.glancemapwearos.presentation.features.maps.mutateLayers
 import com.glancemap.glancemapwearos.presentation.features.poi.PoiOverlaySource
 import com.glancemap.glancemapwearos.presentation.features.poi.PoiViewModel
+import com.glancemap.glancemapwearos.presentation.features.recording.RecordingTraceHistoryLayer
 import com.glancemap.glancemapwearos.presentation.features.recording.RecordingTraceOverlayEffect
+import com.glancemap.glancemapwearos.presentation.features.recording.TraceRecordingUiState
+import com.glancemap.glancemapwearos.presentation.features.recording.recordingGapConnectors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.BufferOverflow
@@ -52,10 +65,11 @@ private const val ROUTE_TOOL_PREVIEW_BLUE = 232
 @OptIn(FlowPreview::class)
 @Suppress("FunctionNaming", "LongMethod", "LongParameterList")
 internal fun MapOverlays(
+    mapViewModel: MapViewModel,
     mapHolder: MapHolder,
     activeGpxDetails: List<GpxTrackDetails>,
     routeToolPreviewPoints: List<LatLong>,
-    recordingTraceSegments: List<List<LatLong>>,
+    recordingTraceState: TraceRecordingUiState,
     recordingTraceFollowsMarker: Boolean,
     routeToolCreatePreviewActive: Boolean,
     routeToolDraftPoints: List<LatLong>,
@@ -93,9 +107,17 @@ internal fun MapOverlays(
     isMetric: Boolean,
     onRenderedHeadingChanged: (Float) -> Unit,
     onRenderedMapRotationChanged: (Float) -> Unit,
-    onPoiMarkersSnapshotChanged: (List<com.glancemap.glancemapwearos.presentation.features.poi.PoiOverlayMarker>) -> Unit,
+    onPoiMarkersSnapshotChanged: (
+        List<com.glancemap.glancemapwearos.presentation.features.poi.PoiOverlayMarker>,
+    ) -> Unit,
 ) {
     val mapView = mapHolder.mapView
+    var compassConeSuppressed by remember(mapView) {
+        mutableStateOf(
+            compassRenderStateFlow.value.providerType == CompassProviderType.GOOGLE_FUSED &&
+                mapViewModel.navigateMagneticMotionFallback?.coneSuppressed == true,
+        )
+    }
     val gpsAccuracyCircleLayer =
         remember(mapView) {
             val fill =
@@ -112,11 +134,13 @@ internal fun MapOverlays(
             GpsAccuracyCircleLayer(
                 fillPaint = fill,
                 strokePaint = stroke,
+                displayFrameOwner = mapView as? DisplayFrameLayerOwner,
             )
         }
     val compassConeLayer =
         remember(mapView) {
-            findExistingCompassConeLayer(mapView) ?: CompassConeLayer()
+            val frameOwner = mapView as? DisplayFrameLayerOwner
+            findExistingCompassConeLayer(mapView) ?: CompassConeLayer(displayFrameOwner = frameOwner)
         }
     val markerAHolder = remember(mapView) { arrayOfNulls<Marker>(1) }
     val markerBHolder = remember(mapView) { arrayOfNulls<Marker>(1) }
@@ -146,6 +170,7 @@ internal fun MapOverlays(
     val requestMapRedraw =
         remember(redrawSignals) {
             {
+                ScreenOffActivityDiagnostics.recordMapRedrawRequest()
                 redrawSignals.tryEmit(Unit)
                 Unit
             }
@@ -168,6 +193,7 @@ internal fun MapOverlays(
     }
 
     NavigationOrientationEffect(
+        mapViewModel = mapViewModel,
         isCompassMode = navMode == NavMode.COMPASS_FOLLOW,
         isAutoCentering = navMode != NavMode.PANNING,
         forceNorthUpInPanning = forceNorthUpInPanning,
@@ -179,6 +205,7 @@ internal fun MapOverlays(
         navigationMarkerAnchorMode = navigationMarkerAnchorMode,
         onRenderedHeadingChanged = onRenderedHeadingChanged,
         onRenderedMapRotationChanged = onRenderedMapRotationChanged,
+        onCompassConeSuppressedChanged = { compassConeSuppressed = it },
         requestMapRedraw = requestMapRedraw,
     )
 
@@ -195,8 +222,9 @@ internal fun MapOverlays(
 
     CompassConeLayerEffect(
         mapView = mapView,
+        compassInteractive = compassInteractive,
         navMode = navMode,
-        showCompassConeOverlay = showCompassConeOverlay,
+        showCompassConeOverlay = showCompassConeOverlay && !compassConeSuppressed,
         compassConeBaseSizePx = compassConeBaseSizePx,
         compassQuality = compassQuality,
         compassHeadingErrorDeg = compassHeadingErrorDeg,
@@ -246,7 +274,7 @@ internal fun MapOverlays(
 
     RecordingTraceOverlayEffect(
         mapView = mapView,
-        segments = recordingTraceSegments,
+        recordingState = recordingTraceState,
         followLocationMarker = recordingTraceFollowsMarker,
         locationMarker = locationMarker,
         topOverlayCoordinator = topOverlayCoordinator,
@@ -331,6 +359,7 @@ private fun GpsAccuracyCircleLayerEffect(
 @Suppress("FunctionNaming", "LongMethod", "LongParameterList")
 private fun CompassConeLayerEffect(
     mapView: MapView,
+    compassInteractive: Boolean,
     navMode: NavMode,
     showCompassConeOverlay: Boolean,
     compassConeBaseSizePx: Int,
@@ -359,37 +388,40 @@ private fun CompassConeLayerEffect(
             NavMode.PANNING -> 0f
         }
 
-    SideEffect {
-        coneTelemetryLogger.log(
-            ConeTelemetryDecision(
-                navMode = navMode,
-                overlayEnabled = showCompassConeOverlay,
-                shouldShow = shouldShow,
-                compass =
-                    ConeTelemetryCompass(
-                        quality = compassQuality,
-                        headingErrorDeg = compassHeadingErrorDeg,
-                        renderState = compassRenderStateFlow.value,
-                        renderedHeadingDeg = renderedHeadingDeg,
-                    ),
-                gps =
-                    ConeTelemetryGps(
-                        accuracyM = gpsFixAccuracyM,
-                        fresh = gpsFixFresh,
-                        speedMps = gpsFixSpeedMps,
-                        bearingDeg = gpsFixBearingDeg,
-                    ),
-                marker =
-                    ConeTelemetryMarker(
-                        present = locationMarker != null,
-                        headingDeg = locationMarker?.heading,
-                    ),
-            ),
-        )
+    if (shouldUpdateCompassConeLayer(compassInteractive)) {
+        SideEffect {
+            coneTelemetryLogger.log(
+                ConeTelemetryDecision(
+                    navMode = navMode,
+                    overlayEnabled = showCompassConeOverlay,
+                    shouldShow = shouldShow,
+                    compass =
+                        ConeTelemetryCompass(
+                            quality = compassQuality,
+                            headingErrorDeg = compassHeadingErrorDeg,
+                            renderState = compassRenderStateFlow.value,
+                            renderedHeadingDeg = renderedHeadingDeg,
+                        ),
+                    gps =
+                        ConeTelemetryGps(
+                            accuracyM = gpsFixAccuracyM,
+                            fresh = gpsFixFresh,
+                            speedMps = gpsFixSpeedMps,
+                            bearingDeg = gpsFixBearingDeg,
+                        ),
+                    marker =
+                        ConeTelemetryMarker(
+                            present = locationMarker != null,
+                            headingDeg = locationMarker?.heading,
+                        ),
+                ),
+            )
+        }
     }
 
     LaunchedEffect(
         mapView,
+        compassInteractive,
         shouldShow,
         compassConeBaseSizePx,
         compassQuality,
@@ -397,6 +429,7 @@ private fun CompassConeLayerEffect(
         coneHeadingDeg,
         locationMarker,
     ) {
+        if (!shouldUpdateCompassConeLayer(compassInteractive)) return@LaunchedEffect
         mapView.mutateLayers { layers ->
             val hasLayer = layers.contains(coneLayer)
             if (!hasLayer) {
@@ -449,17 +482,28 @@ private fun PoiOverlayEffect(
     poiMarkerSizePx: Int,
     poiMarkerStyle: String,
     requestMapRedraw: () -> Unit,
-    onPoiMarkersSnapshotChanged: (List<com.glancemap.glancemapwearos.presentation.features.poi.PoiOverlayMarker>) -> Unit,
+    onPoiMarkersSnapshotChanged: (
+        List<com.glancemap.glancemapwearos.presentation.features.poi.PoiOverlayMarker>,
+    ) -> Unit,
     locationMarker: RotatableMarker?,
     topOverlayCoordinator: MapTopOverlayCoordinator,
 ) {
     val markersByKey = remember(mapView) { mutableMapOf<String, PoiMarkerEntry>() }
     val viewportQueryCache = remember(mapView) { PoiOverlayViewportQueryCache() }
     val markerBitmapCache =
-        remember(mapView, poiMarkerStyle) {
-            mutableMapOf<Pair<Int, String>, Map<PoiType, AndroidBitmap>>()
+        remember(mapView) {
+            PoiMarkerBitmapCache<AndroidBitmap>(onEvicted = AndroidBitmap::decrementRefCount)
         }
-    val latestSources = rememberUpdatedState(activePoiOverlaySources)
+    val preparationConfig =
+        poiMarkerPreparationConfig(
+            sources = activePoiOverlaySources,
+            markerSizePx = poiMarkerSizePx,
+            markerStyle = poiMarkerStyle,
+        )
+    val latestPreparationConfig = rememberUpdatedState(preparationConfig)
+    val preparationVersion = remember(mapView) { PoiMarkerPreparationVersion(preparationConfig) }
+    SideEffect { preparationVersion.update(preparationConfig) }
+    val poiAssets = remember(mapView) { mapView.context.applicationContext.assets }
     val querySignals =
         remember(mapView) {
             MutableSharedFlow<Unit>(
@@ -476,9 +520,14 @@ private fun PoiOverlayEffect(
         }
 
     fun clearAllMarkers() {
+        val clearVersion = preparationVersion.snapshot()
         mapView.mutateLayers { layers ->
+            if (!preparationVersion.isCurrent(clearVersion)) return@mutateLayers
             if (markersByKey.isEmpty()) return@mutateLayers
-            markersByKey.values.forEach { entry -> layers.remove(entry.marker) }
+            markersByKey.values.forEach { entry ->
+                layers.remove(entry.marker)
+                entry.marker.onDestroy()
+            }
             markersByKey.clear()
             requestMapRedraw()
         }
@@ -514,7 +563,8 @@ private fun PoiOverlayEffect(
         querySignals
             .sample(320L)
             .collect {
-                if (latestSources.value.isEmpty()) {
+                val requestConfig = latestPreparationConfig.value
+                if (requestConfig.sources.isEmpty()) {
                     clearAllMarkers()
                     return@collect
                 }
@@ -551,22 +601,9 @@ private fun PoiOverlayEffect(
                         minLon = minLon,
                         maxLon = maxLon,
                     )
-                val effectiveMarkerSizePx = effectivePoiMarkerSizePx(poiMarkerSizePx, zoom)
-                val markerBitmapByType =
-                    markerBitmapCache.getOrPut(effectiveMarkerSizePx to poiMarkerStyle) {
-                        val iconSizePx = (effectiveMarkerSizePx * 0.72f).toInt().coerceAtLeast(12)
-                        PoiType.entries.associateWith { type ->
-                            val osmIcon = loadOsmPoiIconBitmapOrNull(mapView, type, sizePx = iconSizePx)
-                            AndroidBitmap(
-                                if (poiMarkerStyle == SettingsRepository.POI_MARKER_STYLE_THEME_ICON) {
-                                    createPoiThemeIconMarkerBitmap(osmIcon, effectiveMarkerSizePx, fallbackType = type)
-                                } else {
-                                    createPoiTypeMarkerBitmap(type, osmIcon, sizePx = effectiveMarkerSizePx)
-                                },
-                            )
-                        }
-                    }
-
+                val requestVersion = preparationVersion.invalidate()
+                // A superseded queued result must not suppress a retry at its old viewport.
+                viewportQueryCache.invalidate()
                 val markers =
                     withContext(Dispatchers.IO) {
                         poiViewModel.queryVisibleMarkers(
@@ -574,6 +611,62 @@ private fun PoiOverlayEffect(
                             zoomLevel = zoom,
                         )
                     }
+
+                fun isRequestCurrent(): Boolean =
+                    preparationVersion.isCurrent(requestVersion) &&
+                        mapView
+                            .model
+                            .mapViewPosition
+                            .zoomLevel
+                            .toInt() == zoom
+
+                if (!isRequestCurrent()) return@collect
+
+                val effectiveMarkerSizePx = effectivePoiMarkerSizePx(requestConfig.markerSizePx, zoom)
+                val requiredTypes = requiredPoiMarkerTypes(markers)
+                val markerBitmapByType = HashMap<PoiType, AndroidBitmap>(requiredTypes.size)
+                requiredTypes.forEach { type ->
+                    markerBitmapCache[
+                        PoiMarkerBitmapKey(
+                            type = type,
+                            effectiveMarkerSizePx = effectiveMarkerSizePx,
+                            markerStyle = requestConfig.markerStyle,
+                        ),
+                    ]?.let { bitmap -> markerBitmapByType[type] = bitmap }
+                }
+
+                val missingTypes = requiredTypes.filterNot(markerBitmapByType::containsKey).toSet()
+                val preparedBitmaps =
+                    if (missingTypes.isEmpty()) {
+                        emptyMap()
+                    } else {
+                        preparePoiMarkerBitmapsOnIo {
+                            preparePoiMarkerBitmaps(
+                                assets = poiAssets,
+                                types = missingTypes,
+                                effectiveMarkerSizePx = effectiveMarkerSizePx,
+                                markerStyle = requestConfig.markerStyle,
+                            )
+                        }
+                    }
+
+                if (!isRequestCurrent()) {
+                    preparedBitmaps.values.forEach(AndroidBitmap::decrementRefCount)
+                    return@collect
+                }
+
+                preparedBitmaps.forEach { (type, bitmap) ->
+                    markerBitmapCache.put(
+                        PoiMarkerBitmapKey(
+                            type = type,
+                            effectiveMarkerSizePx = effectiveMarkerSizePx,
+                            markerStyle = requestConfig.markerStyle,
+                        ),
+                        bitmap,
+                    )
+                    markerBitmapByType[type] = bitmap
+                }
+
                 viewportQueryCache.recordSuccessfulQuery(
                     center = center,
                     zoomLevel = zoom,
@@ -582,12 +675,15 @@ private fun PoiOverlayEffect(
                 onPoiMarkersSnapshotChanged(markers)
 
                 mapView.mutateLayers { layers ->
+                    // Gestures can defer this mutation beyond a newer query or cache disposal.
+                    if (!isRequestCurrent()) return@mutateLayers
                     val wantedKeys = markers.map { it.key }.toSet()
                     var changed = false
 
                     (markersByKey.keys - wantedKeys).forEach { key ->
                         markersByKey.remove(key)?.let { entry ->
                             layers.remove(entry.marker)
+                            entry.marker.onDestroy()
                             changed = true
                         }
                     }
@@ -600,13 +696,13 @@ private fun PoiOverlayEffect(
                                 ?: markerBitmapByType[PoiType.GENERIC]
                                 ?: return@forEach
                         if (existing == null) {
-                            val marker = Marker(latLong, bitmap, 0, 0)
+                            val marker = createPoiOverlayMarker(latLong, bitmap)
                             markersByKey[point.key] =
                                 PoiMarkerEntry(
                                     marker = marker,
                                     type = point.type,
                                     markerSizePx = effectiveMarkerSizePx,
-                                    markerStyle = poiMarkerStyle,
+                                    markerStyle = requestConfig.markerStyle,
                                 )
                             layers.add(marker)
                             changed = true
@@ -614,16 +710,17 @@ private fun PoiOverlayEffect(
                             if (
                                 existing.type != point.type ||
                                 existing.markerSizePx != effectiveMarkerSizePx ||
-                                existing.markerStyle != poiMarkerStyle
+                                existing.markerStyle != requestConfig.markerStyle
                             ) {
+                                val marker = createPoiOverlayMarker(latLong, bitmap)
                                 layers.remove(existing.marker)
-                                val marker = Marker(latLong, bitmap, 0, 0)
+                                existing.marker.onDestroy()
                                 markersByKey[point.key] =
                                     PoiMarkerEntry(
                                         marker = marker,
                                         type = point.type,
                                         markerSizePx = effectiveMarkerSizePx,
-                                        markerStyle = poiMarkerStyle,
+                                        markerStyle = requestConfig.markerStyle,
                                     )
                                 layers.add(marker)
                                 changed = true
@@ -644,12 +741,17 @@ private fun PoiOverlayEffect(
 
     DisposableEffect(mapView) {
         onDispose {
+            preparationVersion.invalidate()
             onPoiMarkersSnapshotChanged(emptyList())
             mapView.mutateLayers { layers ->
-                markersByKey.values.forEach { entry -> layers.remove(entry.marker) }
+                markersByKey.values.forEach { entry ->
+                    layers.remove(entry.marker)
+                    entry.marker.onDestroy()
+                }
                 markersByKey.clear()
                 mapView.requestLayerRedrawSafely()
             }
+            markerBitmapCache.clear()
         }
     }
 }
@@ -675,9 +777,14 @@ private fun GpxAndInspectionOverlayEffect(
     topOverlayCoordinator: MapTopOverlayCoordinator,
     requestMapRedraw: () -> Unit,
 ) {
+    val resources = LocalResources.current
     val useElevationTrackColors = gpxTrackColorMode == SettingsRepository.GPX_TRACK_COLOR_MODE_ELEVATION
 
     val trackPaint =
+        remember {
+            AndroidGraphicFactory.INSTANCE.createPaint().apply { setStyle(Style.STROKE) }
+        }
+    val gapPaint =
         remember {
             AndroidGraphicFactory.INSTANCE.createPaint().apply { setStyle(Style.STROKE) }
         }
@@ -693,9 +800,11 @@ private fun GpxAndInspectionOverlayEffect(
     // Stable caches
     val polylinesById = remember(mapView) { mutableMapOf<String, List<Polyline>>() }
     val elevationPolylinesById = remember(mapView) { mutableMapOf<String, List<Polyline>>() }
+    val gapLayersById = remember(mapView) { mutableMapOf<String, RecordingTraceHistoryLayer>() }
     val startMarkersById = remember(mapView) { mutableMapOf<String, Marker>() }
     val endMarkersById = remember(mapView) { mutableMapOf<String, Marker>() }
     val lodById = remember(mapView) { mutableMapOf<String, TrackLodLevels>() }
+    val trackLodCacheById = remember(mapView) { mutableMapOf<String, TrackLodLevels>() }
     val displayedLodBucketById = remember(mapView) { mutableMapOf<String, Int>() }
     val previewPolyline =
         remember(mapView) {
@@ -707,13 +816,15 @@ private fun GpxAndInspectionOverlayEffect(
         }
 
     // Bitmaps
-    val markerBitmapA = remember { AndroidBitmap(makeLabeledYellowDotBitmap("A", 28, 3, 235)) }
-    val markerBitmapB = remember { AndroidBitmap(makeLabeledYellowDotBitmap("B", 28, 3, 190)) }
+    val markerBitmapA =
+        remember { AndroidBitmap(makeLabeledYellowDotBitmap(resources.getString(R.string.navigate_a), 28, 3, 235)) }
+    val markerBitmapB =
+        remember { AndroidBitmap(makeLabeledYellowDotBitmap(resources.getString(R.string.navigate_b), 28, 3, 190)) }
     val startBitmap =
         remember {
             AndroidBitmap(
                 makeLabeledDotBitmap(
-                    label = "S",
+                    label = resources.getString(R.string.navigate_s),
                     sizePx = 20,
                     strokePx = 2,
                     fillColorArgb = android.graphics.Color.rgb(76, 175, 80),
@@ -724,7 +835,7 @@ private fun GpxAndInspectionOverlayEffect(
         remember {
             AndroidBitmap(
                 makeLabeledDotBitmap(
-                    label = "E",
+                    label = resources.getString(R.string.navigate_e),
                     sizePx = 20,
                     strokePx = 2,
                     fillColorArgb = android.graphics.Color.rgb(244, 67, 54),
@@ -743,6 +854,8 @@ private fun GpxAndInspectionOverlayEffect(
                 opacityPercent = gpxTrackOpacityPercent,
             )
         trackPaint.strokeWidth = gpxTrackWidth
+        gapPaint.color = applyOpacityToColor(Color.rgb(128, 128, 128), gpxTrackOpacityPercent)
+        gapPaint.strokeWidth = gpxTrackWidth
         previewPaint.color =
             if (routeToolCreatePreviewActive) {
                 Color.argb(
@@ -848,12 +961,34 @@ private fun GpxAndInspectionOverlayEffect(
         gpxTrackDirectionArrowsEnabled,
     ) {
         val wantedIds = activeGpxDetails.map { it.id }.toSet()
+        val cachedLodsById = trackLodCacheById.toMap()
         val computedLodById =
             withContext(Dispatchers.Default) {
                 activeGpxDetails.associate { details ->
-                    details.id to buildTrackLodLevels(details.trackPoints)
+                    details.id to
+                        getOrBuildTrackLodLevels(
+                            trackId = details.id,
+                            points = details.trackPoints,
+                            cachedById = cachedLodsById,
+                        )
                 }
             }
+
+        val gapsById =
+            withContext(Dispatchers.Default) {
+                activeGpxDetails.associate { details ->
+                    details.id to
+                        if (details.isActivity) {
+                            recordingGapConnectors(details.trackPoints.allLatLongSegments())
+                        } else {
+                            emptyList()
+                        }
+                }
+            }
+
+        // Layer mutations can wait for gesture idle, so publish reusable geometry first.
+        trackLodCacheById.clear()
+        trackLodCacheById.putAll(computedLodById)
 
         mapView.mutateLayers { layers ->
             var changed = false
@@ -868,6 +1003,7 @@ private fun GpxAndInspectionOverlayEffect(
                     displayedLodBucketById = displayedLodBucketById,
                 ) - wantedIds
             staleOverlayIds.forEach { id ->
+                gapLayersById.remove(id)?.let { changed = layers.remove(it) || changed }
                 polylinesById.remove(id)?.forEach { polyline ->
                     changed = layers.remove(polyline) || changed
                 }
@@ -913,6 +1049,15 @@ private fun GpxAndInspectionOverlayEffect(
             activeGpxDetails.forEach { details ->
                 val lod = computedLodById[details.id] ?: return@forEach
                 lodById[details.id] = lod
+                val gaps = gapsById[details.id].orEmpty()
+                if (gaps.isEmpty()) {
+                    gapLayersById.remove(details.id)?.let { changed = layers.remove(it) || changed }
+                } else {
+                    val gapLayer = gapLayersById.getOrPut(details.id) { RecordingTraceHistoryLayer(gapPaint) }
+                    gapLayer.segments = gaps
+                    if (!layers.contains(gapLayer)) layers.add(gapLayer)
+                    changed = true
+                }
                 val renderPoints = lod.pointsForZoom(zoomNow)
 
                 if (useElevationTrackColors) {
@@ -1061,7 +1206,7 @@ private fun GpxAndInspectionOverlayEffect(
             markerAHolder[0] =
                 selectedPointA?.let { ll ->
                     val snapped = snapToRenderedTrackOrNull(ll, activeGpxDetails) ?: ll
-                    Marker(snapped, markerBitmapA, 0, 0)
+                    DisplayFrameMarker(snapped, markerBitmapA, displayFrameOwner = mapView as? DisplayFrameLayerOwner)
                         .also {
                             layers.add(it)
                             changed = true
@@ -1083,7 +1228,7 @@ private fun GpxAndInspectionOverlayEffect(
             markerBHolder[0] =
                 selectedPointB?.let { ll ->
                     val snapped = snapToRenderedTrackOrNull(ll, activeGpxDetails) ?: ll
-                    Marker(snapped, markerBitmapB, 0, 0)
+                    DisplayFrameMarker(snapped, markerBitmapB, displayFrameOwner = mapView as? DisplayFrameLayerOwner)
                         .also {
                             layers.add(it)
                             changed = true
@@ -1099,6 +1244,7 @@ private fun GpxAndInspectionOverlayEffect(
             mapView.mutateLayers { layers ->
                 polylinesById.values.flatten().forEach(layers::remove)
                 elevationPolylinesById.values.flatten().forEach(layers::remove)
+                gapLayersById.values.forEach(layers::remove)
                 startMarkersById.values.forEach(layers::remove)
                 endMarkersById.values.forEach(layers::remove)
                 layers.remove(directionArrowLayer)
@@ -1108,10 +1254,12 @@ private fun GpxAndInspectionOverlayEffect(
 
                 polylinesById.clear()
                 elevationPolylinesById.clear()
+                gapLayersById.clear()
                 startMarkersById.clear()
                 endMarkersById.clear()
                 directionArrowLayer.trackLods = emptyMap()
                 lodById.clear()
+                trackLodCacheById.clear()
                 displayedLodBucketById.clear()
                 previewPolyline.latLongs.clear()
                 markerAHolder[0] = null

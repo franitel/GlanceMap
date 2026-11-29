@@ -1,5 +1,6 @@
 package com.glancemap.glancemapwearos.data.repository.maps.theme
 
+import com.glancemap.glancemapwearos.domain.model.maps.theme.RenderThemeSource
 import com.glancemap.glancemapwearos.domain.model.maps.theme.ThemeListItem
 import kotlinx.coroutines.flow.Flow
 
@@ -14,8 +15,12 @@ data class ThemeSelection(
     val reliefOverlayEnabled: Boolean,
     // Global map appearance override that renders with a dark Mapsforge style.
     val nightModeEnabled: Boolean,
+    val source: RenderThemeSource =
+        mapsforgeThemeName?.let { RenderThemeSource.MapsforgeBuiltIn(it) } ?: RenderThemeSource.Bundled(themeId),
 )
 
+// Selection, terrain toggles, and imported-package management share the existing theme state.
+@Suppress("TooManyFunctions")
 interface ThemeRepository {
     fun getThemeItems(): Flow<List<ThemeListItem>>
 
@@ -29,7 +34,17 @@ interface ThemeRepository {
      */
     fun getThemeSelection(): Flow<ThemeSelection>
 
+    suspend fun deleteExternalPackage(packageId: String)
+
+    suspend fun onExternalRenderFailure(themeId: String)
+
     suspend fun setTheme(themeId: String)
+
+    /**
+     * Selects the 3D hiking theme, remembering the current theme, or restores the remembered theme
+     * when [enabled] is false and the 3D hiking theme is still selected.
+     */
+    suspend fun setHiking3dThemeEnabled(enabled: Boolean)
 
     suspend fun setMapStyle(styleId: String)
 

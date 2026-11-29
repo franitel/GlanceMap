@@ -42,6 +42,7 @@ internal data class GpxActivitySummary(
     val activityProfile: String?,
     val durationSeconds: Double?,
     val totalDurationSeconds: Double?,
+    // Original recording distance; independent of the exported GPX geometry.
     val distanceMeters: Double?,
     val elevationGainMeters: Double?,
     val elevationLossMeters: Double?,
@@ -49,6 +50,7 @@ internal data class GpxActivitySummary(
     val currentSpeedMps: Float?,
     val averageSpeedMps: Double?,
     val fastestSpeedMps: Double?,
+    val fastestSpeedMethod: String?,
     val gpsAccuracyMeters: Float?,
     val pointCount: Int?,
     val gpsActiveDurationSeconds: Double?,
@@ -72,7 +74,27 @@ internal data class GpxActivitySummary(
     val averagePowerWatts: Int?,
     val maxPowerWatts: Int?,
     val barometricPressureHpa: Double?,
+    val heartRateCoveredSeconds: Double? = null,
+    val heartRateAverageMethod: String? = null,
+    val cadenceAverageMethod: String? = null,
 )
+
+// An explicitly computed session mean can be unknown; point sampling must not replace it.
+internal fun resolveImportedSensorAverage(
+    savedAverage: Int?,
+    method: String?,
+    legacyAverage: Int?,
+): Int? = if (method != null) savedAverage else savedAverage ?: legacyAverage
+
+internal fun resolveGpxDisplayDistance(
+    profileDistance: Double,
+    parsedDistance: Double?,
+    activityDistance: Double?,
+): Double =
+    profileDistance.takeIf { it.isFinite() && it > 0.0 }
+        ?: parsedDistance?.takeIf { it.isFinite() && it > 0.0 }
+        ?: activityDistance?.takeIf { it.isFinite() && it > 0.0 }
+        ?: 0.0
 
 private val B_ROUTER_DISPLAY_REGEX = Regex("brouter", RegexOption.IGNORE_CASE)
 
@@ -116,7 +138,7 @@ internal fun buildProfile(
 
         val d =
             if (b.startsNewSegment) {
-                0.0
+                b.countedGapDistanceMeters()
             } else {
                 haversine(
                     a.latLong.latitude,
@@ -140,6 +162,23 @@ internal fun buildProfile(
         )
 
     return TrackProfile(sig, elevationFilterConfig, pts, segLen, cumDist, cumAsc, cumDesc)
+}
+
+internal fun reverseTrackPointsForProfile(points: List<TrackPoint>): List<TrackPoint> =
+    points.asReversed().mapIndexed { reversedIndex, point ->
+        val originalIndex = points.lastIndex - reversedIndex
+        val originalBoundary = points.getOrNull(originalIndex + 1)?.takeIf { it.startsNewSegment }
+        point.copy(
+            startsNewSegment = reversedIndex == 0 || originalBoundary != null,
+            // The counted gap moves with its boundary so a reversed track keeps the same length.
+            gapDistanceMeters = originalBoundary?.takeIf { reversedIndex != 0 }?.gapDistanceMeters,
+        )
+    }
+
+/** Distance across a segment boundary: a recorded GPS gap's counted distance, otherwise none. */
+internal fun TrackPoint.countedGapDistanceMeters(): Double {
+    val meters = gapDistanceMeters ?: return 0.0
+    return meters.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 }
 
 internal fun readBestGpxTitle(file: File): String? = parseGpxData(file).title
@@ -183,6 +222,7 @@ internal fun parseGpxData(file: File): ParsedGpxData {
     var summaryCurrentSpeedMps: Float? = null
     var summaryAverageSpeedMps: Double? = null
     var summaryFastestSpeedMps: Double? = null
+    var summaryFastestSpeedMethod: String? = null
     var summaryGpsAccuracyMeters: Float? = null
     var summaryPointCount: Int? = null
     var summaryGpsActiveDurationSeconds: Double? = null
@@ -197,6 +237,9 @@ internal fun parseGpxData(file: File): ParsedGpxData {
     var summaryCyclingPhysicsSegments: Int? = null
     var summaryHeartRateBpm: Int? = null
     var summaryAverageHeartRateBpm: Int? = null
+    var summaryHeartRateCoveredSeconds: Double? = null
+    var summaryHeartRateAverageMethod: String? = null
+    var summaryCadenceAverageMethod: String? = null
     var summaryMaxHeartRateBpm: Int? = null
     var summaryStepCount: Int? = null
     var summaryCadenceSpm: Int? = null
@@ -215,12 +258,16 @@ internal fun parseGpxData(file: File): ParsedGpxData {
     var currentHasTimestamp = false
     var currentTimestampMillis: Long? = null
     var currentAccuracyMeters: Float? = null
+    var currentEffectiveAccuracyMeters: Float? = null
+    var currentAccuracyInterpretation: String? = null
     var currentSpeedMps: Float? = null
     var currentHeartRateBpm: Int? = null
     var currentStepCount: Int? = null
     var currentCadenceSpm: Int? = null
     var currentPowerWatts: Int? = null
     var currentPressureHpa: Double? = null
+    var currentSegmentStartReason: String? = null
+    var currentGapDistanceMeters: Double? = null
     var currentDesc: String? = null
     var currentSym: String? = null
     var currentBrouterVoiceHint: String? = null
@@ -303,6 +350,11 @@ internal fun parseGpxData(file: File): ParsedGpxData {
                             "fastestSpeedMps" -> {
                                 if (inMetadataExtensions) summaryFastestSpeedMps = parser.nextTextDouble()
                             }
+                            "fastestSpeedMethod" -> {
+                                if (inMetadataExtensions) {
+                                    summaryFastestSpeedMethod = parser.nextText()?.trim()?.takeIf { it.isNotBlank() }
+                                }
+                            }
                             "gpsAccuracyMeters" -> {
                                 if (inMetadataExtensions) summaryGpsAccuracyMeters = parser.nextTextFloat()
                             }
@@ -375,12 +427,16 @@ internal fun parseGpxData(file: File): ParsedGpxData {
                                 currentHasTimestamp = false
                                 currentTimestampMillis = null
                                 currentAccuracyMeters = null
+                                currentEffectiveAccuracyMeters = null
+                                currentAccuracyInterpretation = null
                                 currentSpeedMps = null
                                 currentHeartRateBpm = null
                                 currentStepCount = null
                                 currentCadenceSpm = null
                                 currentPowerWatts = null
                                 currentPressureHpa = null
+                                currentSegmentStartReason = null
+                                currentGapDistanceMeters = null
                                 currentDesc = null
                                 currentSym = null
                                 currentBrouterVoiceHint = null
@@ -427,9 +483,31 @@ internal fun parseGpxData(file: File): ParsedGpxData {
                                     currentAccuracyMeters = parser.nextText()?.trim()?.toFloatOrNull()
                                 }
                             }
+                            "effectiveAccuracyMeters" -> {
+                                if (inGeometryPoint) {
+                                    currentEffectiveAccuracyMeters = parser.nextText()?.trim()?.toFloatOrNull()
+                                }
+                            }
+                            "accuracyInterpretation" -> {
+                                if (inGeometryPoint) {
+                                    currentAccuracyInterpretation =
+                                        parser.nextText()?.trim()?.takeIf { it.isNotBlank() }
+                                }
+                            }
                             "speedMps" -> {
                                 if (inGeometryPoint) {
                                     currentSpeedMps = parser.nextText()?.trim()?.toFloatOrNull()
+                                }
+                            }
+                            "segmentStartReason" -> {
+                                if (inGeometryPoint) {
+                                    currentSegmentStartReason = parser.nextText()?.trim()?.takeIf { it.isNotBlank() }
+                                }
+                            }
+                            "gapDistanceMeters" -> {
+                                if (inGeometryPoint) {
+                                    currentGapDistanceMeters =
+                                        parser.nextTextDouble()?.takeIf { it.isFinite() && it >= 0.0 }
                                 }
                             }
                             "heartRateBpm" -> {
@@ -441,6 +519,22 @@ internal fun parseGpxData(file: File): ParsedGpxData {
                             }
                             "averageHeartRateBpm" -> {
                                 if (inMetadataExtensions) summaryAverageHeartRateBpm = parser.nextTextInt()
+                            }
+                            "heartRateCoveredSeconds" -> {
+                                if (inMetadataExtensions) {
+                                    summaryHeartRateCoveredSeconds = parser.nextTextDouble()?.takeIf { it >= 0.0 }
+                                }
+                            }
+                            "heartRateAverageMethod" -> {
+                                if (inMetadataExtensions) {
+                                    summaryHeartRateAverageMethod =
+                                        parser.nextText()?.trim()?.takeIf(String::isNotBlank)
+                                }
+                            }
+                            "cadenceAverageMethod" -> {
+                                if (inMetadataExtensions) {
+                                    summaryCadenceAverageMethod = parser.nextText()?.trim()?.takeIf(String::isNotBlank)
+                                }
                             }
                             "maxHeartRateBpm" -> {
                                 if (inMetadataExtensions) summaryMaxHeartRateBpm = parser.nextTextInt()
@@ -510,9 +604,14 @@ internal fun parseGpxData(file: File): ParsedGpxData {
                                                 latLong = latLong,
                                                 elevation = currentElevation,
                                                 startsNewSegment = currentStartsNewSegment,
+                                                segmentStartReason = currentSegmentStartReason,
+                                                gapDistanceMeters =
+                                                    currentGapDistanceMeters.takeIf { currentStartsNewSegment },
                                                 hasTimestamp = currentHasTimestamp,
                                                 timeMillis = currentTimestampMillis,
                                                 accuracyMeters = currentAccuracyMeters,
+                                                effectiveAccuracyMeters = currentEffectiveAccuracyMeters,
+                                                accuracyInterpretation = currentAccuracyInterpretation,
                                                 speedMps = currentSpeedMps,
                                                 heartRateBpm = currentHeartRateBpm,
                                                 stepCount = currentStepCount,
@@ -529,6 +628,9 @@ internal fun parseGpxData(file: File): ParsedGpxData {
 
                                         if (currentPointIsTrack) {
                                             trackPoints += point
+                                            if (currentStartsNewSegment) {
+                                                trackDistance += point.countedGapDistanceMeters()
+                                            }
                                             lastTrackPoint?.takeUnless { currentStartsNewSegment }?.let { previous ->
                                                 trackDistance +=
                                                     haversine(
@@ -569,12 +671,16 @@ internal fun parseGpxData(file: File): ParsedGpxData {
                                 currentHasTimestamp = false
                                 currentTimestampMillis = null
                                 currentAccuracyMeters = null
+                                currentEffectiveAccuracyMeters = null
+                                currentAccuracyInterpretation = null
                                 currentSpeedMps = null
                                 currentHeartRateBpm = null
                                 currentStepCount = null
                                 currentCadenceSpm = null
                                 currentPowerWatts = null
                                 currentPressureHpa = null
+                                currentSegmentStartReason = null
+                                currentGapDistanceMeters = null
                                 currentDesc = null
                                 currentSym = null
                                 currentBrouterVoiceHint = null
@@ -613,6 +719,7 @@ internal fun parseGpxData(file: File): ParsedGpxData {
                     currentSpeedMps = summaryCurrentSpeedMps,
                     averageSpeedMps = summaryAverageSpeedMps,
                     fastestSpeedMps = summaryFastestSpeedMps,
+                    fastestSpeedMethod = summaryFastestSpeedMethod,
                     gpsAccuracyMeters = summaryGpsAccuracyMeters,
                     pointCount = summaryPointCount,
                     gpsActiveDurationSeconds = summaryGpsActiveDurationSeconds,
@@ -627,6 +734,9 @@ internal fun parseGpxData(file: File): ParsedGpxData {
                     cyclingPhysicsSegments = summaryCyclingPhysicsSegments,
                     heartRateBpm = summaryHeartRateBpm,
                     averageHeartRateBpm = summaryAverageHeartRateBpm,
+                    heartRateCoveredSeconds = summaryHeartRateCoveredSeconds,
+                    heartRateAverageMethod = summaryHeartRateAverageMethod,
+                    cadenceAverageMethod = summaryCadenceAverageMethod,
                     maxHeartRateBpm = summaryMaxHeartRateBpm,
                     stepCount = summaryStepCount,
                     cadenceSpm = summaryCadenceSpm,
@@ -662,6 +772,7 @@ private fun buildGpxActivitySummary(
     currentSpeedMps: Float?,
     averageSpeedMps: Double?,
     fastestSpeedMps: Double?,
+    fastestSpeedMethod: String?,
     gpsAccuracyMeters: Float?,
     pointCount: Int?,
     gpsActiveDurationSeconds: Double?,
@@ -676,6 +787,9 @@ private fun buildGpxActivitySummary(
     cyclingPhysicsSegments: Int?,
     heartRateBpm: Int?,
     averageHeartRateBpm: Int?,
+    heartRateCoveredSeconds: Double?,
+    heartRateAverageMethod: String?,
+    cadenceAverageMethod: String?,
     maxHeartRateBpm: Int?,
     stepCount: Int?,
     cadenceSpm: Int?,
@@ -706,6 +820,7 @@ private fun buildGpxActivitySummary(
         currentSpeedMps = currentSpeedMps,
         averageSpeedMps = averageSpeedMps,
         fastestSpeedMps = fastestSpeedMps,
+        fastestSpeedMethod = fastestSpeedMethod,
         gpsAccuracyMeters = gpsAccuracyMeters,
         pointCount = pointCount,
         gpsActiveDurationSeconds = gpsActiveDurationSeconds,
@@ -720,6 +835,9 @@ private fun buildGpxActivitySummary(
         cyclingPhysicsSegments = cyclingPhysicsSegments,
         heartRateBpm = heartRateBpm,
         averageHeartRateBpm = averageHeartRateBpm,
+        heartRateCoveredSeconds = heartRateCoveredSeconds,
+        heartRateAverageMethod = heartRateAverageMethod,
+        cadenceAverageMethod = cadenceAverageMethod,
         maxHeartRateBpm = maxHeartRateBpm,
         stepCount = stepCount,
         cadenceSpm = cadenceSpm,

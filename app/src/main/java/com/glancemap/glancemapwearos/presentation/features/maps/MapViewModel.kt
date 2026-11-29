@@ -5,32 +5,43 @@ package com.glancemap.glancemapwearos.presentation.features.maps
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.glancemap.glancemapwearos.R
 import com.glancemap.glancemapwearos.core.cache.AppDerivedCacheCleaner
 import com.glancemap.glancemapwearos.core.cache.AppDerivedCacheCleanupResult
 import com.glancemap.glancemapwearos.core.maps.Dem3CoverageUtils
+import com.glancemap.glancemapwearos.core.maps.DemCoverageSummary
 import com.glancemap.glancemapwearos.core.maps.DemSignatureStore
 import com.glancemap.glancemapwearos.core.maps.DemSource
 import com.glancemap.glancemapwearos.core.maps.GeoBounds
 import com.glancemap.glancemapwearos.core.maps.geoBoundsOrNull
+import com.glancemap.glancemapwearos.core.maps.theme.validateExternalRenderTheme
 import com.glancemap.glancemapwearos.core.routing.RoutingCoverageUtils
 import com.glancemap.glancemapwearos.core.routing.isRoutingSegmentFileName
 import com.glancemap.glancemapwearos.core.routing.routingSegmentBounds
 import com.glancemap.glancemapwearos.core.routing.routingSegmentPartFile
 import com.glancemap.glancemapwearos.core.routing.routingSegmentsDir
 import com.glancemap.glancemapwearos.core.service.diagnostics.MapHotPathDiagnostics
+import com.glancemap.glancemapwearos.core.service.diagnostics.TerrainDiagnostics
 import com.glancemap.glancemapwearos.data.repository.MapRepositoryImpl
 import com.glancemap.glancemapwearos.data.repository.SettingsRepository
 import com.glancemap.glancemapwearos.data.repository.maps.theme.ThemeRepository
 import com.glancemap.glancemapwearos.data.repository.maps.theme.ThemeSelection
+import com.glancemap.glancemapwearos.domain.model.maps.theme.RenderThemeSource
+import com.glancemap.glancemapwearos.domain.model.maps.theme.ThemeListItem
+import com.glancemap.glancemapwearos.domain.model.maps.theme.ThemeUiIds
 import com.glancemap.glancemapwearos.domain.model.maps.theme.mapsforge.MapsforgeThemeCatalog
 import com.glancemap.glancemapwearos.presentation.SyncManager
 import com.glancemap.glancemapwearos.presentation.features.gpx.GpxTrackDetails
 import com.glancemap.glancemapwearos.presentation.features.maps.theme.bundled.BundledAssetThemeComposer
+import com.glancemap.glancemapwearos.presentation.features.navigate.NavigateMagneticMotionFallback
+import com.glancemap.glancemapwearos.presentation.features.navigate.StartupLocationWaitMessage
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,11 +49,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mapsforge.core.model.LatLong
 import org.mapsforge.map.android.graphics.AndroidGraphicFactory
 import org.mapsforge.map.android.view.MapView
@@ -111,9 +124,7 @@ internal data class MapAppearanceIndicatorPolicy(
     val retainOnFirstVisibleTimeout: Boolean,
 )
 
-internal fun mapAppearanceIndicatorPolicy(
-    request: MapAppearanceIndicatorRequest,
-): MapAppearanceIndicatorPolicy =
+internal fun mapAppearanceIndicatorPolicy(request: MapAppearanceIndicatorRequest): MapAppearanceIndicatorPolicy =
     when (request) {
         MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD ->
             MapAppearanceIndicatorPolicy(
@@ -150,15 +161,7 @@ internal fun shouldRetainInitialMapLoadIndicator(
     mapReady: Boolean,
 ): Boolean = policy.retainOnFirstVisibleTimeout && !mapReady
 
-internal fun firstVisibleMapBaselineVersion(
-    request: MapAppearanceIndicatorRequest,
-    currentVersion: Long,
-): Long =
-    if (request == MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD) {
-        0L
-    } else {
-        currentVersion
-    }
+internal fun firstVisibleMapBaselineVersion(currentVersion: Long): Long = currentVersion
 
 internal fun shouldClearVisibleIndicatorForInitialLoadReplacement(
     visibleGeneration: Long?,
@@ -175,12 +178,19 @@ internal suspend fun <T> awaitInitialFirstVisibleAfterTimeout(
     awaitFirstVisible: suspend (Long) -> T?,
     onTimeout: () -> Unit,
 ): T {
-    var firstVisible = awaitFirstVisible(timeoutMs)
+    // A removed renderer can return null immediately. Keep each attempt suspending and
+    // cancellable for its timeout window instead of spinning on the main thread.
+    suspend fun awaitWindow(): T? =
+        withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+            awaitFirstVisible(timeoutMs) ?: awaitCancellation()
+        }
+
+    var firstVisible = awaitWindow()
     if (firstVisible != null) return firstVisible
 
     onTimeout()
     while (firstVisible == null) {
-        firstVisible = awaitFirstVisible(timeoutMs)
+        firstVisible = awaitWindow()
     }
     return checkNotNull(firstVisible)
 }
@@ -217,6 +227,11 @@ internal fun shouldForceOfflineStartCenterForContext(
         else -> hasActiveGpx && appliedContextKey != contextKey
     }
 
+internal fun shouldClearFailedMapSelection(
+    failedPath: String,
+    selectedPath: String?,
+): Boolean = failedPath.isNotBlank() && failedPath == selectedPath
+
 class MapViewModel(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
@@ -233,6 +248,15 @@ class MapViewModel(
 
     private val _mapFiles = MutableStateFlow<List<MapFileState>>(emptyList())
     val mapFiles: StateFlow<List<MapFileState>> = _mapFiles.asStateFlow()
+
+    // Null while the current library scan is pending; null entries have unknown coverage.
+    private val _installedMapBounds = MutableStateFlow<List<GeoBounds?>?>(null)
+    val installedMapBounds: StateFlow<List<GeoBounds?>?> = _installedMapBounds.asStateFlow()
+    val missingMapPromptDisabled: StateFlow<Boolean> =
+        settingsRepository.missingMapPromptDisabled
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    private val _missingMapPromptDismissed = MutableStateFlow(false)
+    val missingMapPromptDismissed: StateFlow<Boolean> = _missingMapPromptDismissed.asStateFlow()
     private val _demTileFiles = MutableStateFlow<List<DemTileFileState>>(emptyList())
     val demTileFiles: StateFlow<List<DemTileFileState>> = _demTileFiles.asStateFlow()
     private val _reliefOverlayToggleEnabled = MutableStateFlow(false)
@@ -252,15 +276,21 @@ class MapViewModel(
         settingsRepository.selectedMapPath
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    private val _mapTerrainUnavailable = MutableStateFlow<String?>(null)
+    val mapTerrainUnavailable: StateFlow<String?> = _mapTerrainUnavailable.asStateFlow()
+    private var mapSelectionJob: Job? = null
+
     private var mapRenderer: MapRenderer? = null
     private val themeComposer = BundledAssetThemeComposer(context)
     private var latestThemeFile: File? = null
+    private var latestExternalTheme: RenderThemeSource.External? = null
     private var latestMapsforgeThemeName: String? = null
     private var latestBundledThemeId: String = MapsforgeThemeCatalog.ELEVATE_THEME_ID
     private var latestHillShadingEnabled: Boolean = false
     private var latestReliefOverlayEnabled: Boolean = false
     private var latestDemSource: DemSource = DemSource.DEFAULT
     private var latestIsMetric: Boolean = true
+    private var latestMapLabelTextScale: Float = mapLabelTextScale(SettingsRepository.MAP_LABEL_SIZE_DEFAULT)
     private var themeRenderingDeferred: Boolean = false
     private var pendingThemeSelection: ThemeSelection? = null
     private var pendingThemeSelectionShowsIndicator: Boolean = false
@@ -270,6 +300,7 @@ class MapViewModel(
     private var rendererConfigApplyPending: Boolean = false
     private var themeApplyJob: Job? = null
     private var rendererWorkJob: Job? = null
+    private var rendererConfigJob: Job? = null
     private var mapAppearanceIndicatorGeneration: Long = 0L
     private var visibleMapAppearanceIndicator: MapAppearanceIndicator? = null
     private var hillshadeTerrainEventJob: Job? = null
@@ -281,6 +312,10 @@ class MapViewModel(
     private var pendingExternalCacheClear: Boolean = false
 
     private var mapHolder: MapHolder? = null
+
+    // Navigate and its MapView can be recreated during the same compass interference episode.
+    internal var navigateMagneticMotionFallback: NavigateMagneticMotionFallback? = null
+    internal val startupLocationWaitMessage = StartupLocationWaitMessage()
     private var latestZoomMin: Int? = null
     private var latestZoomMax: Int? = null
     private var initialMapLoadIndicatorPending: Boolean = true
@@ -320,6 +355,13 @@ class MapViewModel(
                 } else {
                     rendererConfigApplyPending = true
                 }
+            }.launchIn(viewModelScope)
+
+        settingsRepository.mapLabelSize
+            .distinctUntilChanged()
+            .onEach { size ->
+                latestMapLabelTextScale = mapLabelTextScale(size)
+                mapRenderer?.setMapLabelTextScale(latestMapLabelTextScale)
             }.launchIn(viewModelScope)
 
         settingsRepository.demSource
@@ -381,7 +423,7 @@ class MapViewModel(
         AndroidGraphicFactory.createInstance(appContext)
 
         val mv =
-            MapView(appContext).apply {
+            DisplayFrameMapView(appContext).apply {
                 isClickable = true
                 isFocusable = true
                 isFocusableInTouchMode = true
@@ -406,7 +448,7 @@ class MapViewModel(
 
         val renderer =
             MapHotPathDiagnostics.measure(stage = "mapViewModel.createMapRenderer") {
-                MapRenderer(appContext, mv)
+                MapRenderer(appContext, mv, onMapFileOpenFailed = ::handleMapFileOpenFailure)
             }
         val holder = MapHolder(mv, renderer)
 
@@ -437,6 +479,8 @@ class MapViewModel(
         rendererWorkJob?.cancel()
         rendererWorkJob = null
         rendererWorkJobGeneration = null
+        rendererConfigJob?.cancel()
+        rendererConfigJob = null
         mapHolder?.renderer?.destroy()
         runCatching { mapHolder?.mapView?.destroyAll() }
         mapHolder = null
@@ -693,6 +737,8 @@ class MapViewModel(
 
     fun setMapRenderer(renderer: MapRenderer?) {
         if (mapRenderer !== renderer) {
+            rendererConfigJob?.cancel()
+            rendererConfigJob = null
             MapHotPathDiagnostics.recordEvent(
                 stage = "map_lifecycle",
                 status = "renderer_changed",
@@ -706,11 +752,28 @@ class MapViewModel(
             hillshadeTerrainEventJob =
                 renderer
                     ?.hillshadeTerrainUnavailableEvent
-                    ?.onEach { event -> _hillshadeTerrainUnavailableEvent.value = event }
-                    ?.launchIn(viewModelScope)
+                    ?.onEach { event ->
+                        _hillshadeTerrainUnavailableEvent.value = event
+                        event?.let {
+                            TerrainDiagnostics.record(
+                                event = "terrain_unavailable_forwarded",
+                                detail =
+                                    "correlationId=${it.correlationId} map=${it.mapIdentity} " +
+                                        "zoom=${it.zoomLevel} missingTiles=${it.missingTileCount}",
+                            )
+                        }
+                    }?.launchIn(viewModelScope)
         }
-        applyRendererConfigIfReady()
+        requestRendererConfigApply()
         schedulePendingRendererWorkIfReady()
+    }
+
+    private fun handleMapFileOpenFailure(failedPath: String) {
+        viewModelScope.launch {
+            if (shouldClearFailedMapSelection(failedPath, selectedMapPath.value)) {
+                settingsRepository.setSelectedMapPath(null)
+            }
+        }
     }
 
     fun recordCompletedZoomChange(
@@ -729,6 +792,10 @@ class MapViewModel(
         mapRenderer?.recordCompletedPan()
     }
 
+    internal fun recordStartupMapPreview() {
+        mapRenderer?.recordStartupMapPreview()
+    }
+
     fun dismissHillshadeTerrainUnavailable() {
         _hillshadeTerrainUnavailableEvent.value = null
     }
@@ -744,17 +811,26 @@ class MapViewModel(
     fun onMapViewReadyForRendering() {
         submitPendingThemeSelectionIfReady()
         if (pendingThemeSelection == null && themeApplyJob?.isActive != true && rendererConfigApplyPending) {
-            applyRendererConfigIfReady()
+            requestRendererConfigApply()
         }
         schedulePendingRendererWorkIfReady()
     }
 
+    fun dismissMissingMapPrompt(neverShowAgain: Boolean = false) {
+        _missingMapPromptDismissed.value = true
+        if (neverShowAgain) {
+            viewModelScope.launch { settingsRepository.setMissingMapPromptDisabled(true) }
+        }
+    }
+
     fun loadMapFiles(preserveExistingCoverage: Boolean = true) {
+        val generation = ++mapMetadataLoadGeneration
+        mapMetadataLoadJob?.cancel()
+        _installedMapBounds.value = null
         viewModelScope.launch {
             val files = mapRepository.listMapFiles()
+            if (generation != mapMetadataLoadGeneration) return@launch
             val demSource = selectedDemSourceForCoverage
-            val generation = ++mapMetadataLoadGeneration
-            mapMetadataLoadJob?.cancel()
             val previousByPath = _mapFiles.value.associateBy { it.path }
             _mapFiles.value =
                 files.map { file ->
@@ -764,6 +840,8 @@ class MapViewModel(
                         preserveExistingCoverage = preserveExistingCoverage,
                     )
                 }
+
+            if (files.isEmpty()) _installedMapBounds.value = emptyList()
 
             val currentPath = selectedMapPath.value
             if (currentPath != null && files.none { it.absolutePath == currentPath }) {
@@ -782,6 +860,7 @@ class MapViewModel(
                         }
                     if (generation == mapMetadataLoadGeneration) {
                         _mapFiles.value = states
+                        _installedMapBounds.value = states.map { it.bounds }
                     }
                 }
         }
@@ -968,9 +1047,39 @@ class MapViewModel(
     }
 
     fun selectMapPath(path: String?) {
-        viewModelScope.launch {
-            settingsRepository.setSelectedMapPath(path)
-        }
+        mapSelectionJob?.cancel()
+        _mapTerrainUnavailable.value = null
+        mapSelectionJob =
+            viewModelScope.launch {
+                selectMapWithTerrainGuard(
+                    path = path,
+                    coverage = { mapPath ->
+                        withContext(Dispatchers.IO) {
+                            runCatching { Dem3CoverageUtils.coverageForMap(context, File(mapPath)) }
+                                .getOrElse { DemCoverageSummary(0, 0, isCoverageKnown = false) }
+                        }
+                    },
+                    disableFeatures = {
+                        val terrainEnabled = settingsRepository.terrain3dEnabled.first()
+                        val toggles =
+                            themeRepository.getThemeItems().first().filterIsInstance<ThemeListItem.GlobalToggle>()
+                        val hillEnabled = toggles.any { it.id == ThemeUiIds.HILL_SHADING && it.enabled }
+                        val slopeEnabled = toggles.any { it.id == ThemeUiIds.RELIEF_OVERLAY && it.enabled }
+                        disableTerrainFeatures(
+                            state = TerrainFeatureState(terrainEnabled, hillEnabled, slopeEnabled),
+                            disable3d = { settingsRepository.setTerrain3dEnabled(false) },
+                            disableHill = { themeRepository.setHillShadingEnabled(false) },
+                            disableSlope = { themeRepository.setReliefOverlayEnabled(false) },
+                        )
+                    },
+                    select = settingsRepository::setSelectedMapPath,
+                    notifyMissing = { _mapTerrainUnavailable.value = it },
+                )
+            }
+    }
+
+    fun dismissMapTerrainUnavailable() {
+        _mapTerrainUnavailable.value = null
     }
 
     fun refreshMapLayer() {
@@ -989,12 +1098,30 @@ class MapViewModel(
         return result
     }
 
+    private suspend fun prepareExternalThemeOrFallback(external: RenderThemeSource.External): Boolean =
+        try {
+            if (latestExternalTheme != external) {
+                withContext(Dispatchers.IO) { validateExternalRenderTheme(context, external) }
+            }
+            true
+        } catch (error: com.glancemap.glancemapwearos.data.repository.maps.theme.ThemePackageException) {
+            Log.w("CustomThemes", "external_theme_render_failure id=${external.id}", error)
+            Toast
+                .makeText(
+                    context,
+                    context.resources.getString(R.string.gpx_theme_could_not_be_rendered_using_the_default_theme),
+                    Toast.LENGTH_LONG,
+                ).show()
+            themeRepository.onExternalRenderFailure(external.id)
+            false
+        }
+
     private suspend fun applyThemeSelection(
         selection: ThemeSelection,
         awaitVisibleContent: Boolean,
     ) {
-        val timingMarker = MapHotPathDiagnostics.begin("mapViewModel.applyThemeSelection")
-        var timingStatus = "ok"
+        val timingMarker = MapHotPathDiagnostics.beginAsync("mapViewModel.applyThemeSelection")
+        var timingStatus = context.resources.getString(R.string.gpx_ok)
         var themeApplyResult = MapRenderer.ThemeApplyResult()
         Log.d(
             "Theme",
@@ -1005,11 +1132,21 @@ class MapViewModel(
             latestReliefOverlayEnabled = selection.reliefOverlayEnabled
             _reliefOverlayToggleEnabled.value = selection.reliefOverlayEnabled
 
-            if (selection.mapsforgeThemeName != null) {
+            val external = selection.source as? RenderThemeSource.External
+            if (external != null) {
+                if (!prepareExternalThemeOrFallback(external)) return
+                latestExternalTheme = external
+                latestThemeFile = external.xmlFile
+                latestMapsforgeThemeName = null
+                latestBundledThemeId = MapsforgeThemeCatalog.ELEVATE_THEME_ID
+                timingStatus = "external_theme"
+            } else if (selection.mapsforgeThemeName != null) {
+                latestExternalTheme = null
                 latestThemeFile = null
                 latestMapsforgeThemeName = selection.mapsforgeThemeName
                 timingStatus = "mapsforge_theme"
             } else {
+                latestExternalTheme = null
                 val bundledThemeId = selection.themeId.takeIf { MapsforgeThemeCatalog.isBundledAssetTheme(it) }
                 if (bundledThemeId == null) {
                     timingStatus = "invalid_bundled_theme"
@@ -1050,11 +1187,19 @@ class MapViewModel(
                 themeApplyResult.requiresVisibleTileWait &&
                 renderer != null
             ) {
-                renderer.awaitTileCacheUpdateAfter(
-                    baselineVersion = themeApplyResult.tileUpdateBaselineVersion,
-                    timeoutMs = MAP_APPEARANCE_VISIBLE_TILE_TIMEOUT_MS,
+                val viewportRequest = renderer.armViewportReadiness()
+                val ready =
+                    viewportRequest?.let { request ->
+                        renderer.awaitViewportReadiness(request, MAP_APPEARANCE_VISIBLE_TILE_TIMEOUT_MS)
+                    }
+                MapHotPathDiagnostics.recordEvent(
+                    stage = "map_update_ui",
+                    status = if (ready != null) "theme_viewport_ready" else "theme_viewport_timeout",
+                    detail =
+                        "reason=theme_selection scope=viewport " +
+                            "layer=${viewportRequest?.layerId ?: 0} request=${viewportRequest?.requestId ?: 0L}",
                 )
-                delay(MAP_APPEARANCE_VISIBLE_TILE_SETTLE_MS)
+                if (ready != null) delay(MAP_APPEARANCE_VISIBLE_TILE_SETTLE_MS)
             }
         } finally {
             MapHotPathDiagnostics.end(
@@ -1165,12 +1310,14 @@ class MapViewModel(
                     "renderer=${mapRenderer?.let(System::identityHashCode) ?: 0}",
         )
         rendererWorkGeneration += 1L
+        rendererWorkJob?.cancel()
         schedulePendingRendererWorkIfReady()
     }
 
     private fun requestExternalCacheClear() {
         pendingExternalCacheClear = true
         rendererWorkGeneration += 1L
+        rendererWorkJob?.cancel()
         schedulePendingRendererWorkIfReady()
     }
 
@@ -1437,7 +1584,7 @@ class MapViewModel(
         )
     }
 
-    @Suppress("LongMethod")
+    @Suppress("LongMethod", "CyclomaticComplexMethod")
     private suspend fun applyPendingRendererWork(
         renderer: MapRenderer,
         awaitVisibleMap: Boolean,
@@ -1445,17 +1592,15 @@ class MapViewModel(
         onFirstVisibleMap: () -> Unit,
     ): Boolean {
         val firstVisibleMapBaselineVersion =
-            if (awaitVisibleMap) {
-                firstVisibleMapBaselineVersion(
-                    request = checkNotNull(firstVisibleRequest),
-                    currentVersion = renderer.currentFirstVisibleMapVersion(),
-                )
+            if (awaitVisibleMap && firstVisibleRequest != MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD) {
+                firstVisibleMapBaselineVersion(renderer.currentFirstVisibleMapVersion())
             } else {
                 0L
             }
         if (pendingExternalCacheClear) {
-            pendingExternalCacheClear = false
             renderer.onExternalCachesCleared()
+            // Cancellation while waiting for renderer IO must leave this request pending.
+            pendingExternalCacheClear = false
             renderer.updateMapLayer(selectedMapPath.value)
             applyLatestZoomBounds(reason = "external_cache_clear")
         } else {
@@ -1464,83 +1609,136 @@ class MapViewModel(
         }
 
         if (!awaitVisibleMap) return true
+        val initialViewportReadiness =
+            if (firstVisibleRequest == MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD) {
+                renderer.armViewportReadiness()
+            } else {
+                null
+            }
         MapHotPathDiagnostics.recordEvent(
             stage = "map_update_ui",
             status = "first_visible_timeout_scheduled",
             detail =
                 "reason=${checkNotNull(firstVisibleRequest).telemetryReason} " +
-                    "baseline=$firstVisibleMapBaselineVersion timeoutMs=$MAP_APPEARANCE_VISIBLE_TILE_TIMEOUT_MS",
+                    if (initialViewportReadiness != null) {
+                        "scope=viewport layer=${initialViewportReadiness.layerId} " +
+                            "request=${initialViewportReadiness.requestId} " +
+                            "tiles=${initialViewportReadiness.viewportKey.tiles.size} " +
+                            "timeoutMs=$MAP_APPEARANCE_VISIBLE_TILE_TIMEOUT_MS"
+                    } else {
+                        "baseline=$firstVisibleMapBaselineVersion timeoutMs=$MAP_APPEARANCE_VISIBLE_TILE_TIMEOUT_MS"
+                    },
         )
-        val firstVisibleMap =
+        val initialViewportReady =
             if (firstVisibleRequest == MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD) {
                 awaitInitialFirstVisibleAfterTimeout(
                     timeoutMs = MAP_APPEARANCE_VISIBLE_TILE_TIMEOUT_MS,
                     awaitFirstVisible = { timeoutMs ->
-                        renderer.awaitFirstVisibleMapAfter(
-                            baselineVersion = firstVisibleMapBaselineVersion,
-                            timeoutMs = timeoutMs,
-                        )
+                        initialViewportReadiness?.let { request ->
+                            renderer.awaitViewportReadiness(request, timeoutMs)
+                        }
                     },
                     onTimeout = {
                         MapHotPathDiagnostics.recordEvent(
                             stage = "map_update_ui",
                             status = "first_visible_timeout_fired",
-                            detail = "reason=initial_map_load baseline=$firstVisibleMapBaselineVersion",
+                            detail =
+                                "reason=initial_map_load scope=viewport " +
+                                    "request=${initialViewportReadiness?.requestId ?: 0L}",
                         )
                     },
                 )
+            } else {
+                null
+            }
+        val firstVisibleMap =
+            if (firstVisibleRequest == MapAppearanceIndicatorRequest.INITIAL_MAP_LOAD) {
+                null
             } else {
                 renderer.awaitFirstVisibleMapAfter(
                     baselineVersion = firstVisibleMapBaselineVersion,
                     timeoutMs = MAP_APPEARANCE_VISIBLE_TILE_TIMEOUT_MS,
                 )
             }
-        if (firstVisibleMap != null) {
+        val mapReady = initialViewportReady != null || firstVisibleMap != null
+        if (mapReady) {
             onFirstVisibleMap()
+            val initialViewportChanged =
+                initialViewportReadiness?.let { armed ->
+                    initialViewportReady?.let { observed ->
+                        armed.layerId != observed.layerId ||
+                            armed.requestId != observed.requestId ||
+                            armed.viewportKey != observed.viewportKey
+                    }
+                } ?: false
             MapHotPathDiagnostics.recordEvent(
                 stage = "map_update_ui",
-                status = "first_visible_observed",
+                status =
+                    if (initialViewportChanged) {
+                        "first_visible_current_viewport"
+                    } else {
+                        "first_visible_observed"
+                    },
                 detail =
-                    "reason=${checkNotNull(firstVisibleRequest).telemetryReason} " +
-                        "baseline=$firstVisibleMapBaselineVersion version=${firstVisibleMap.version} " +
-                        "source=${firstVisibleMap.source.telemetryToken}",
+                    if (initialViewportReady != null) {
+                        "reason=initial_map_load scope=viewport " +
+                            "layer=${initialViewportReady.layerId} " +
+                            "request=${initialViewportReady.requestId} " +
+                            "tiles=${initialViewportReady.viewportKey.tiles.size}" +
+                            if (initialViewportChanged) {
+                                " armedLayer=${initialViewportReadiness.layerId} " +
+                                    "armedRequest=${initialViewportReadiness.requestId} " +
+                                    "armedTiles=${initialViewportReadiness.viewportKey.tiles.size}"
+                            } else {
+                                ""
+                            }
+                    } else {
+                        "reason=${checkNotNull(firstVisibleRequest).telemetryReason} " +
+                            "baseline=$firstVisibleMapBaselineVersion version=${firstVisibleMap?.version} " +
+                            "source=${firstVisibleMap?.source?.telemetryToken}"
+                    },
             )
         }
         delay(MAP_APPEARANCE_VISIBLE_TILE_SETTLE_MS)
-        if (firstVisibleMap != null) {
+        if (mapReady) {
             MapHotPathDiagnostics.recordEvent(
                 stage = "map_update_ui",
                 status = "first_visible_settled",
                 detail = "reason=${checkNotNull(firstVisibleRequest).telemetryReason}",
             )
         }
-        return firstVisibleMap != null
+        return mapReady
     }
 
-    private fun applyRendererConfigIfReady(): MapRenderer.ThemeApplyResult {
-        if (!hasPreparedThemeSelection) {
-            rendererConfigApplyPending = true
-            return MapRenderer.ThemeApplyResult()
-        }
+    private fun requestRendererConfigApply() {
+        if (rendererConfigJob?.isActive == true) return
         val renderer = mapRenderer
-        if (renderer == null) {
-            rendererConfigApplyPending = true
-            return MapRenderer.ThemeApplyResult()
-        }
-        if (!isMapViewRenderReady()) {
+        rendererConfigJob =
+            viewModelScope.launch {
+                if (mapRenderer === renderer) applyRendererConfigIfReady()
+            }
+    }
+
+    private suspend fun applyRendererConfigIfReady(): MapRenderer.ThemeApplyResult {
+        val renderer = mapRenderer
+        if (!hasPreparedThemeSelection || renderer == null || !isMapViewRenderReady()) {
             rendererConfigApplyPending = true
             return MapRenderer.ThemeApplyResult()
         }
 
         rendererConfigApplyPending = false
-        renderer.setElevationLabelUnitsMetric(latestIsMetric)
-        return renderer.setThemeConfig(
-            themeFile = latestThemeFile,
-            mapsforgeThemeName = latestMapsforgeThemeName,
-            bundledThemeId = latestBundledThemeId,
-            hillShadingEnabled = latestHillShadingEnabled,
-            reliefOverlayEnabled = latestReliefOverlayEnabled,
-            demSource = latestDemSource,
+        return renderer.applyConfiguration(
+            MapRendererConfiguration(
+                elevationLabelsMetric = latestIsMetric,
+                mapLabelTextScale = latestMapLabelTextScale,
+                themeFile = latestThemeFile,
+                externalTheme = latestExternalTheme,
+                mapsforgeThemeName = latestMapsforgeThemeName,
+                bundledThemeId = latestBundledThemeId,
+                hillShadingEnabled = latestHillShadingEnabled,
+                reliefOverlayEnabled = latestReliefOverlayEnabled,
+                demSource = latestDemSource,
+            ),
         )
     }
 

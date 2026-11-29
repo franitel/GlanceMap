@@ -6,7 +6,7 @@ import android.location.LocationManager
 import android.os.Handler
 import android.os.SystemClock
 import com.glancemap.glancemapwearos.core.service.diagnostics.GnssDiagnostics
-import com.glancemap.glancemapwearos.core.service.location.model.AcquisitionState
+import com.glancemap.glancemapwearos.core.service.location.model.GnssFixQuality
 import com.glancemap.glancemapwearos.core.service.location.model.GpsSignalSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -29,7 +29,6 @@ internal class GnssDiagnosticsCoordinator(
     private val ambientModeActive: () -> Boolean,
     private val debugTelemetryEnabled: () -> Boolean,
     private val gpsSignalSnapshot: () -> GpsSignalSnapshot,
-    private val onSatelliteInfoChanged: (Int, Int, String) -> Unit = { _, _, _ -> },
 ) {
     @Volatile
     private var collectorRegisteredAtElapsedMs: Long = 0L
@@ -52,6 +51,11 @@ internal class GnssDiagnosticsCoordinator(
     @Volatile
     private var firstFixTtffMs: Int? = null
 
+    /** Latest used-satellite evidence, read by the service when it accepts a watch-GPS fix. */
+    @Volatile
+    var latestFixQuality: GnssFixQuality? = null
+        private set
+
     @Volatile
     private var latestAcquisitionState: GnssAcquisitionState = GnssAcquisitionState.NO_RADIO_SIGNAL
 
@@ -65,13 +69,13 @@ internal class GnssDiagnosticsCoordinator(
     @Suppress("LongMethod", "ReturnCount")
     @Synchronized
     fun update(enabled: Boolean) {
-        if (!enabled && onSatelliteInfoChanged === NO_OP_SATELLITE_CALLBACK) {
+        if (!enabled) {
             lastPolicyDisabledSignature = null
-            unregister(reason = "debug_disabled")
+            unregister(reason = "collector_disabled")
             return
         }
 
-        if (shouldDisableCollectorBySourcePolicy() && onSatelliteInfoChanged === NO_OP_SATELLITE_CALLBACK) {
+        if (shouldDisableCollectorBySourcePolicy()) {
             unregister(reason = "source_policy_auto_fused")
             val signature =
                 "sourceMode=${sourceMode()} watchOnly=${watchOnly()} tracking=${trackingEnabled()} " +
@@ -158,6 +162,8 @@ internal class GnssDiagnosticsCoordinator(
                     var cn0Count = 0
                     var cn0Sum = 0f
                     var cn0Max = Float.NEGATIVE_INFINITY
+                    var usedCn0Count = 0
+                    var usedCn0Sum = 0f
                     var carrierFrequencySatelliteCount = 0
                     var l1SatelliteCount = 0
                     var l5SatelliteCount = 0
@@ -170,8 +176,13 @@ internal class GnssDiagnosticsCoordinator(
                     var unknownCount = 0
 
                     for (index in 0 until satellites) {
+                        val satelliteCn0 = status.getCn0DbHz(index)
                         if (status.usedInFix(index)) {
                             usedInFix += 1
+                            if (satelliteCn0.isFinite() && satelliteCn0 > 0f) {
+                                usedCn0Count += 1
+                                usedCn0Sum += satelliteCn0
+                            }
                         }
                         if (status.hasAlmanacData(index)) {
                             almanacSatelliteCount += 1
@@ -188,7 +199,7 @@ internal class GnssDiagnosticsCoordinator(
                             GnssStatus.CONSTELLATION_SBAS -> sbasCount += 1
                             else -> unknownCount += 1
                         }
-                        val cn0 = status.getCn0DbHz(index)
+                        val cn0 = satelliteCn0
                         if (cn0.isFinite() && cn0 > 0f) {
                             cn0Count += 1
                             signalSatelliteCount += 1
@@ -209,19 +220,18 @@ internal class GnssDiagnosticsCoordinator(
                         }
                     }
 
+                    latestFixQuality =
+                        GnssFixQuality(
+                            satellitesUsedInFix = usedInFix,
+                            usedCn0AvgDbHz = if (usedCn0Count > 0) usedCn0Sum / usedCn0Count else null,
+                            statusElapsedRealtimeMs = nowElapsedMs,
+                        )
                     latestAcquisitionState =
                         resolveGnssAcquisitionState(
                             signalSatelliteCount = signalSatelliteCount,
                             ephemerisSatelliteCount = ephemerisSatelliteCount,
                             usedInFixCount = usedInFix,
                         )
-                    val acquisitionStateValue = when (latestAcquisitionState) {
-                        GnssAcquisitionState.SATELLITES_USED -> AcquisitionState.CONNECTED
-                        GnssAcquisitionState.EPHEMERIS_NO_FIX -> AcquisitionState.SIGNALS_DETECTED
-                        GnssAcquisitionState.SIGNALS_NO_EPHEMERIS -> AcquisitionState.SEARCHING
-                        GnssAcquisitionState.NO_RADIO_SIGNAL -> AcquisitionState.UNKNOWN
-                    }
-                    onSatelliteInfoChanged(satellites, usedInFix, acquisitionStateValue)
                     recordFirstAcquisitionMilestones(
                         nowElapsedMs = nowElapsedMs,
                         signalSatelliteCount = signalSatelliteCount,
@@ -360,6 +370,7 @@ internal class GnssDiagnosticsCoordinator(
         firstUsedInFixAtElapsedMs = 0L
         firstFixTtffMs = null
         latestAcquisitionState = GnssAcquisitionState.NO_RADIO_SIGNAL
+        latestFixQuality = null
         lastUsedZeroWithFreshLocationAtElapsedMs = 0L
         lastSignalsWithoutFreshLocationAtElapsedMs = 0L
     }
@@ -490,4 +501,3 @@ private const val GNSS_L1_MIN_HZ = 1_559_000_000.0
 private const val GNSS_L1_MAX_HZ = 1_610_000_000.0
 private const val GNSS_L5_MIN_HZ = 1_160_000_000.0
 private const val GNSS_L5_MAX_HZ = 1_200_000_000.0
-private val NO_OP_SATELLITE_CALLBACK: (Int, Int, String) -> Unit = { _, _, _ -> }

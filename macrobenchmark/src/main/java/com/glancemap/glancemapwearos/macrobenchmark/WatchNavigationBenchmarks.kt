@@ -243,14 +243,14 @@ class WatchNavigationBenchmarks {
                     ),
             ),
             TraceSectionMetric(
-                sectionName = "relief.demReadBytes",
+                sectionName = "relief.demReadDecode",
                 mode = TraceSectionMetric.Mode.Sum,
-                label = "reliefDemRead",
+                label = "reliefDemReadDecode",
             ),
             TraceSectionMetric(
-                sectionName = "relief.demDecode",
+                sectionName = "relief.demDiskMap",
                 mode = TraceSectionMetric.Mode.Sum,
-                label = "reliefDemDecode",
+                label = "reliefDemDiskMap",
             ),
             TraceSectionMetric(
                 sectionName = "relief.overlayTileBuild",

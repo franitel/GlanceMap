@@ -6,8 +6,10 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 
 internal data class DemDownloadContext(
+    val sourceId: String,
     val url: String,
     val target: File,
     val part: File,
@@ -22,6 +24,7 @@ internal data class DemDownloadResponse(
 )
 
 internal data class DemDownloadRequest(
+    val sourceId: String,
     val url: String,
     val target: File,
     val demRoot: File,
@@ -32,10 +35,21 @@ internal fun downloadDemFile(
     request: DemDownloadRequest,
     onConnectionOpened: (HttpURLConnection) -> Unit = {},
     onProgress: (bytesDone: Long, totalBytes: Long?) -> Unit = { _, _ -> },
+    openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) {
-    val context = buildDemDownloadContext(url = request.url, target = request.target)
+    val context =
+        buildDemDownloadContext(
+            sourceId = request.sourceId,
+            url = request.url,
+            target = request.target,
+        )
     recordResumeAttempt(context)
-    val connection = openDemConnection(context = context, userAgent = request.userAgent)
+    val connection =
+        openDemConnection(
+            context = context,
+            userAgent = request.userAgent,
+            openConnection = openConnection,
+        )
     onConnectionOpened(connection)
     try {
         val response = prepareDemResponse(connection = connection, context = context, demRoot = request.demRoot)
@@ -55,11 +69,13 @@ internal fun downloadDemFile(
 }
 
 private fun buildDemDownloadContext(
+    sourceId: String,
     url: String,
     target: File,
 ): DemDownloadContext {
     val part = File(target.parentFile, ".${target.name}.part")
     return DemDownloadContext(
+        sourceId = sourceId,
         url = url,
         target = target,
         part = part,
@@ -77,7 +93,7 @@ private fun recordResumeAttempt(context: DemDownloadContext) {
     DemDownloadDiagnostics.record(
         event = "tile_resume_attempt",
         detail =
-            "tile=${context.tileName} partialBytes=${context.resumeOffset} " +
+            "source=${context.sourceId} tile=${context.tileName} partialBytes=${context.resumeOffset} " +
                 "url=${context.url.demDiagValue()}",
     )
 }
@@ -85,8 +101,9 @@ private fun recordResumeAttempt(context: DemDownloadContext) {
 private fun openDemConnection(
     context: DemDownloadContext,
     userAgent: String,
+    openConnection: (URL) -> HttpURLConnection,
 ): HttpURLConnection =
-    (URI(context.url).toURL().openConnection() as HttpURLConnection).apply {
+    openConnection(URI(context.url).toURL()).apply {
         connectTimeout = DEM_CONNECT_TIMEOUT_MS
         readTimeout = DEM_READ_TIMEOUT_MS
         requestMethod = "GET"
@@ -136,7 +153,9 @@ private fun markDemTileMissing(
     context.part.delete()
     DemDownloadDiagnostics.record(
         event = "tile_http",
-        detail = "tile=${context.tileName} code=404 action=missing url=${context.url.demDiagValue()}",
+        detail =
+            "source=${context.sourceId} tile=${context.tileName} code=404 action=missing " +
+                "url=${context.url.demDiagValue()}",
     )
     createMissingDemMarker(target = context.target, demRoot = demRoot)
     throw FileNotFoundException("HTTP 404 for ${context.url}")
@@ -148,7 +167,7 @@ private fun rejectDemResumeIfNeeded(context: DemDownloadContext) {
     DemDownloadDiagnostics.record(
         event = "tile_resume_rejected",
         detail =
-            "tile=${context.tileName} code=$HTTP_REQUESTED_RANGE_NOT_SATISFIABLE " +
+            "source=${context.sourceId} tile=${context.tileName} code=$HTTP_REQUESTED_RANGE_NOT_SATISFIABLE " +
                 "partialBytes=${context.resumeOffset} url=${context.url.demDiagValue()}",
     )
     throw DemResumeRejectedException("DEM server rejected partial resume for ${context.url}")
@@ -160,7 +179,9 @@ private fun recordDemHttpFailure(
 ) {
     DemDownloadDiagnostics.record(
         event = "tile_http",
-        detail = "tile=${context.tileName} code=$code action=fail url=${context.url.demDiagValue()}",
+        detail =
+            "source=${context.sourceId} tile=${context.tileName} code=$code action=fail " +
+                "url=${context.url.demDiagValue()}",
     )
     throw IOException("HTTP $code for ${context.url}")
 }
@@ -169,7 +190,7 @@ private fun recordDemResumeRestart(context: DemDownloadContext) {
     DemDownloadDiagnostics.record(
         event = "tile_resume_restart",
         detail =
-            "tile=${context.tileName} reason=range_ignored " +
+            "source=${context.sourceId} tile=${context.tileName} reason=range_ignored " +
                 "partialBytes=${context.resumeOffset} url=${context.url.demDiagValue()}",
     )
 }

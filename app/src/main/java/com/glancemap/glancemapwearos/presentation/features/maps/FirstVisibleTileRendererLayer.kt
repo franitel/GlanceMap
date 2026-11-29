@@ -3,11 +3,18 @@ package com.glancemap.glancemapwearos.presentation.features.maps
 import android.os.SystemClock
 import com.glancemap.glancemapwearos.core.service.diagnostics.DebugTelemetry
 import com.glancemap.glancemapwearos.core.service.diagnostics.MapHotPathDiagnostics
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mapsforge.core.graphics.Canvas
 import org.mapsforge.core.graphics.GraphicFactory
+import org.mapsforge.core.graphics.TileBitmap
 import org.mapsforge.core.model.BoundingBox
 import org.mapsforge.core.model.Point
 import org.mapsforge.core.model.Rotation
+import org.mapsforge.core.model.Tile
 import org.mapsforge.map.android.view.MapView
 import org.mapsforge.map.datastore.MapDataStore
 import org.mapsforge.map.layer.cache.TileCache
@@ -15,6 +22,7 @@ import org.mapsforge.map.layer.renderer.TileRendererLayer
 import org.mapsforge.map.model.MapViewPosition
 import org.mapsforge.map.util.LayerUtil
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal enum class FirstVisibleBaseTileSource(
@@ -29,6 +37,47 @@ internal class VisibleTileDiagnosticsContext(
     val rendererId: Int,
     val cacheId: String,
 )
+
+internal data class VisibleTileViewportKey(
+    val zoomLevel: Byte,
+    val tiles: Set<Tile>,
+)
+
+internal data class VisibleTileViewportReadinessRequest(
+    val layerId: Int,
+    val requestId: Long,
+    val viewportKey: VisibleTileViewportKey,
+)
+
+internal data class VisibleTileViewportReadinessEvent(
+    val layerId: Int,
+    val requestId: Long,
+    val viewportKey: VisibleTileViewportKey,
+)
+
+/**
+ * Readiness follows the displayed viewport. The viewport captured while arming is
+ * diagnostic context, not a permanent requirement: layout, pan, or zoom can change it before a
+ * usable tile arrives.
+ */
+internal fun visibleTileViewportReadinessMatches(
+    request: VisibleTileViewportReadinessRequest,
+    event: VisibleTileViewportReadinessEvent,
+    currentViewportKey: VisibleTileViewportKey = event.viewportKey,
+): Boolean =
+    request.layerId == event.layerId &&
+        request.requestId == event.requestId &&
+        event.viewportKey.zoomLevel == currentViewportKey.zoomLevel &&
+        event.viewportKey.tiles.containsAll(currentViewportKey.tiles)
+
+internal suspend fun awaitVisibleTileViewportReadiness(
+    request: VisibleTileViewportReadinessRequest,
+    events: StateFlow<VisibleTileViewportReadinessEvent?>,
+    timeoutMs: Long,
+): VisibleTileViewportReadinessEvent? =
+    withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+        events.filterNotNull().first { event -> visibleTileViewportReadinessMatches(request, event) }
+    }
 
 /** Reports when an exact tile from the visible viewport is first available to draw. */
 internal class FirstVisibleTileRendererLayer(
@@ -54,7 +103,12 @@ internal class FirstVisibleTileRendererLayer(
     private val firstVisibleTileReported = AtomicBoolean(false)
     private val visibleTileDiagnosticsActivated = AtomicBoolean(false)
     private val pendingVisibleTileSnapshotReason = AtomicReference<String?>(null)
+    private val viewportReadinessCounter = AtomicLong(0L)
+    private val viewportReadinessEvent = MutableStateFlow<VisibleTileViewportReadinessEvent?>(null)
+    private val viewportReadinessLock = Any()
+    private var armedViewportReadiness: VisibleTileViewportReadinessRequest? = null
     private var hasDrawn = false
+    private val startupPrewarmPolicy = MapStartupTilePrewarmPolicy()
     private var lastDiagnosticState: String? = null
     private var lastCoverageSampleAtElapsedMs: Long? = null
 
@@ -65,6 +119,20 @@ internal class FirstVisibleTileRendererLayer(
         topLeftPoint: Point,
         rotation: Rotation,
     ) {
+        val previousZoom = startupPrewarmPolicy.lastDrawnZoom
+        if (startupPrewarmPolicy.onDrawZoom(zoomLevel)) {
+            setCacheZoomPlus(0)
+            setCacheZoomMinus(0)
+            setCacheTileMargin(0)
+            val rescheduled = jobQueue?.let(::refreshMapTileJobPriorities) ?: false
+            if (DebugTelemetry.isFullDiagnosticsCaptureEnabled()) {
+                MapHotPathDiagnostics.recordEvent(
+                    stage = "mapRenderer.zoomQueue",
+                    status = if (rescheduled) "reprioritized" else "empty",
+                    detail = "oldZoom=$previousZoom newZoom=$zoomLevel pendingJobs=${jobQueue?.size() ?: 0}",
+                )
+            }
+        }
         val firstDraw = !hasDrawn
         val cachedBeforeDraw = hasCachedVisibleBaseTile(boundingBox, zoomLevel)
         hasDrawn = true
@@ -88,7 +156,47 @@ internal class FirstVisibleTileRendererLayer(
                 },
             )
         }
+        completeArmedViewportReadiness(boundingBox, zoomLevel)
     }
+
+    val isStartupPrewarmAllowed: Boolean
+        get() = startupPrewarmPolicy.isAllowed()
+
+    /** Arms one readiness signal for the current visible tile set. */
+    fun armCurrentViewportReadiness(): VisibleTileViewportReadinessRequest {
+        val mapView = diagnostics.mapView
+        val viewportKey =
+            visibleTileViewportKey(
+                boundingBox = mapView.boundingBox,
+                zoomLevel = mapView.model.mapViewPosition.zoomLevel,
+                tileSize = displayModel?.tileSize ?: 0,
+            )
+        val request =
+            VisibleTileViewportReadinessRequest(
+                layerId = System.identityHashCode(this),
+                requestId = viewportReadinessCounter.incrementAndGet(),
+                viewportKey = viewportKey,
+            )
+        synchronized(viewportReadinessLock) {
+            if (hasDrawableTile(request.viewportKey)) {
+                armedViewportReadiness = null
+                viewportReadinessEvent.value = request.toReadinessEvent()
+            } else {
+                armedViewportReadiness = request
+            }
+        }
+        return request
+    }
+
+    suspend fun awaitViewportReadiness(
+        request: VisibleTileViewportReadinessRequest,
+        timeoutMs: Long,
+    ): VisibleTileViewportReadinessEvent? =
+        awaitVisibleTileViewportReadiness(
+            request,
+            viewportReadinessEvent,
+            timeoutMs,
+        )
 
     /** Queues one FULL-diagnostics visibility snapshot for the next completed map draw. */
     fun requestVisibleTileDiagnosticSnapshot(reason: String) {
@@ -170,7 +278,7 @@ internal class FirstVisibleTileRendererLayer(
                 if (tileCache.containsKey(job)) {
                     exactCacheEntryCount += 1
                 }
-                if (tileCache.getImmediately(job) != null) {
+                if (hasAcquiredTileBitmap { tileCache.getImmediately(job) }) {
                     baseTileCount += 1
                 } else if (hasCachedParentTile(tile)) {
                     parentTileCount += 1
@@ -189,7 +297,7 @@ internal class FirstVisibleTileRendererLayer(
         var parent = tile.parent
         repeat(MAX_PARENT_TILE_DEPTH) {
             parent?.let { candidate ->
-                if (tileCache.getImmediately(createJob(candidate)) != null) return true
+                if (hasAcquiredTileBitmap { tileCache.getImmediately(createJob(candidate)) }) return true
                 parent = candidate.parent
             }
         }
@@ -208,6 +316,51 @@ internal class FirstVisibleTileRendererLayer(
                 .any { tile -> tileCache.containsKey(createJob(tile)) }
         }.getOrDefault(false)
 
+    private fun completeArmedViewportReadiness(
+        boundingBox: BoundingBox,
+        zoomLevel: Byte,
+    ) {
+        val request = synchronized(viewportReadinessLock) { armedViewportReadiness }
+        val tileSize = displayModel?.tileSize
+        if (request == null || tileSize == null) return
+        val viewportKey =
+            visibleTileViewportKey(
+                boundingBox = boundingBox,
+                zoomLevel = zoomLevel,
+                tileSize = tileSize,
+            )
+        val event = request.toReadinessEvent(viewportKey)
+        val currentViewportKey =
+            visibleTileViewportKey(
+                boundingBox = diagnostics.mapView.boundingBox,
+                zoomLevel = diagnostics.mapView.model.mapViewPosition.zoomLevel,
+                tileSize = tileSize,
+            )
+        // Mapsforge's drawing buffer is larger than the view; only usable current-view tiles
+        // can complete readiness, even when a padded or superseded frame finishes drawing.
+        if (
+            visibleTileViewportReadinessMatches(request, event, currentViewportKey) &&
+            hasDrawableTile(currentViewportKey)
+        ) {
+            synchronized(viewportReadinessLock) {
+                if (armedViewportReadiness == request) {
+                    armedViewportReadiness = null
+                    viewportReadinessEvent.value = request.toReadinessEvent(currentViewportKey)
+                }
+            }
+        }
+    }
+
+    private fun hasDrawableTile(viewportKey: VisibleTileViewportKey): Boolean =
+        renderThemeFuture != null &&
+            viewportKey.tiles.any { tile ->
+                generateSequence(tile) { candidate -> candidate.parent }
+                    .take(MAX_PARENT_TILE_DEPTH + 1)
+                    .any { candidate ->
+                        hasAcquiredTileBitmap { tileCache.getImmediately(createJob(candidate)) }
+                    }
+            }
+
     private data class VisibleTileCoverage(
         val totalTileCount: Int = 0,
         val exactCacheEntryCount: Int = 0,
@@ -224,6 +377,31 @@ internal class FirstVisibleTileRendererLayer(
         const val COVERAGE_SAMPLE_INTERVAL_MS = 250L
     }
 }
+
+internal fun hasAcquiredTileBitmap(acquire: () -> TileBitmap?): Boolean {
+    val bitmap = acquire() ?: return false
+    bitmap.decrementRefCount()
+    return true
+}
+
+private fun VisibleTileViewportReadinessRequest.toReadinessEvent(
+    observedViewportKey: VisibleTileViewportKey = viewportKey,
+): VisibleTileViewportReadinessEvent =
+    VisibleTileViewportReadinessEvent(
+        layerId = layerId,
+        requestId = requestId,
+        viewportKey = observedViewportKey,
+    )
+
+internal fun visibleTileViewportKey(
+    boundingBox: BoundingBox,
+    zoomLevel: Byte,
+    tileSize: Int,
+): VisibleTileViewportKey =
+    VisibleTileViewportKey(
+        zoomLevel = zoomLevel,
+        tiles = if (tileSize > 0) LayerUtil.getTiles(boundingBox, zoomLevel, tileSize).toSet() else emptySet(),
+    )
 
 internal fun visibleTileDiagnosticState(
     previousState: String?,

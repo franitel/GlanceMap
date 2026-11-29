@@ -1,6 +1,10 @@
 package com.glancemap.glancemapwearos.data.repository
 
 import android.content.Context
+import com.glancemap.glancemapwearos.core.service.transfer.storage.WatchStorageDirs
+import com.glancemap.glancemapwearos.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -20,7 +24,10 @@ class UserPoiRepository(
         private const val KEY_CREATED_AT = "createdAtEpochMs"
     }
 
-    suspend fun readSourceState(): UserPoiSourceState = readStore()
+    suspend fun readSourceState(): UserPoiSourceState =
+        withContext(Dispatchers.IO) {
+            tracePoiMetadata("user_source") { readStore() }
+        }
 
     suspend fun createPoi(
         lat: Double,
@@ -32,7 +39,7 @@ class UserPoiRepository(
         val record =
             UserPoiRecord(
                 id = now,
-                name = "Point $nextNumber",
+                name = context.getString(R.string.poi_point, nextNumber),
                 lat = lat,
                 lon = lon,
                 createdAtEpochMs = now,
@@ -52,13 +59,13 @@ class UserPoiRepository(
         newName: String,
     ) {
         val normalized = newName.trim()
-        require(normalized.isNotBlank()) { "Name cannot be empty." }
+        require(normalized.isNotBlank()) { context.getString(R.string.poi_name_cannot_be_empty) }
         val current = readStore()
         val updated =
             current.points.map { point ->
                 if (point.id == id) point.copy(name = normalized) else point
             }
-        require(updated.any { it.id == id }) { "POI not found." }
+        require(updated.any { it.id == id }) { context.getString(R.string.poi_poi_not_found) }
         writeStore(current.copy(points = updated))
     }
 
@@ -180,5 +187,5 @@ class UserPoiRepository(
         }
 
     private val storeFile: File
-        get() = File(context.getDir("user_poi", Context.MODE_PRIVATE), STORE_FILE_NAME)
+        get() = File(WatchStorageDirs.userPoiDir(context), STORE_FILE_NAME)
 }

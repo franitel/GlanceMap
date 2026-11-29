@@ -3,6 +3,7 @@ package com.glancemap.glancemapwearos.core.service.diagnostics
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.glancemap.glancemapwearos.domain.sensors.CompassHeadingProvenance
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,23 +23,28 @@ internal data class CompassDeepTraceSnapshot(
     val droppedLines: Int,
     val lastStopReason: String?,
     val lines: List<String>,
+    val events: List<CompassDeepTraceEventRecord> = emptyList(),
+    val droppedEvents: Int = 0,
+    val incident: CompassDeepTraceIncidentSnapshot? = null,
 )
 
 internal object CompassDeepTraceDiagnostics {
     private const val TAG = "CompassDeepTrace"
     private const val MAX_BUFFERED_LINES = 720
     private const val WINDOW_DURATION_MS = 5_000L
-
     private val lock = Any()
     private val _state = MutableStateFlow(CompassDeepTraceState())
     private val lines = ArrayDeque<String>()
+    private val eventRing = CompassDeepTraceEventRing(COMPASS_DEEP_TRACE_DECISION_EVENT_CAPACITY)
     private var droppedLines = 0
     private var sessionCount = 0
     private var windowCount = 0
     private var activeSessionStartWindowCount = 0
     private var currentWindow: CompassDeepTraceWindowAccumulator? = null
     private var sensorRegistration: CompassDeepTraceSensorRegistration? = null
+    private var sensorRegistrationGeneration = 0L
     private val gyroHistory = ArrayDeque<CompassDeepTraceGyroSample>()
+    private val magneticCalibrationTrace = CompassMagneticCalibrationTrace()
 
     val state: StateFlow<CompassDeepTraceState> = _state.asStateFlow()
 
@@ -54,11 +60,15 @@ internal object CompassDeepTraceDiagnostics {
         synchronized(lock) {
             if (_state.value.active) return false
             sessionCount += 1
+            eventRing.clear()
+            magneticCalibrationTrace.clear()
+            sensorRegistrationGeneration += 1L
+            val registrationGeneration = sensorRegistrationGeneration
             activeSessionStartWindowCount = windowCount
             currentWindow = CompassDeepTraceWindowAccumulator(startedAtElapsedMs = nowElapsedMs)
             registration =
-                startCompassDeepTraceSensorRegistration(context) { sensor, values, atElapsedMs ->
-                    recordRawSensorSample(sensor, values, atElapsedMs)
+                startCompassDeepTraceSensorRegistration(context) { sensor, values, accuracy, atElapsedMs ->
+                    recordRawSensorSample(sensor, values, accuracy, atElapsedMs, registrationGeneration)
                 }
             sensorRegistration = registration
             _state.value =
@@ -69,11 +79,14 @@ internal object CompassDeepTraceDiagnostics {
             startLine =
                 "session_start schemaVersion=$COMPASS_DEEP_TRACE_SCHEMA_VERSION " +
                 "id=$sessionCount atMs=$nowEpochMs autoStop=false " +
-                "windowMs=$WINDOW_DURATION_MS bufferLines=$MAX_BUFFERED_LINES sensorPeriodUs=40000"
+                "windowMs=$WINDOW_DURATION_MS bufferLines=$MAX_BUFFERED_LINES " +
+                "decisionEventCapacity=$COMPASS_DEEP_TRACE_DECISION_EVENT_CAPACITY sensorPeriodUs=40000"
             appendLineLocked(startLine)
             val registeredSensors = registration.registeredSensors
             inventoryLine = "session_sensors id=$sessionCount registered=${registeredSensors.ifEmpty { "none" }}"
             appendLineLocked(inventoryLine)
+            recordEventLocked(CompassDeepTraceEvent.Telemetry(nowElapsedMs, startLine))
+            recordEventLocked(CompassDeepTraceEvent.Telemetry(nowElapsedMs, inventoryLine))
         }
 
         Log.d(TAG, startLine)
@@ -96,10 +109,19 @@ internal object CompassDeepTraceDiagnostics {
                     "windows=${windowCount - activeSessionStartWindowCount}"
             appendLineLocked(stopLine)
             completedLines += stopLine
+            recordEventLocked(
+                CompassDeepTraceEvent.Telemetry(
+                    atElapsedMs = SystemClock.elapsedRealtime(),
+                    line = stopLine,
+                ),
+            )
             registration = sensorRegistration
             sensorRegistration = null
+            sensorRegistrationGeneration += 1L
             currentWindow = null
             gyroHistory.clear()
+            magneticCalibrationTrace.clear()
+            eventRing.freezeIncident(SystemClock.elapsedRealtime())
             _state.value = CompassDeepTraceState(lastStopReason = reason)
         }
         registration?.stop()
@@ -110,6 +132,7 @@ internal object CompassDeepTraceDiagnostics {
         stop(reason = "cleared")
         synchronized(lock) {
             lines.clear()
+            eventRing.clear()
             droppedLines = 0
             sessionCount = 0
             windowCount = 0
@@ -121,16 +144,113 @@ internal object CompassDeepTraceDiagnostics {
 
     fun recordProviderSample(sample: CompassDeepTraceProviderSample) {
         recordAt(sample.atElapsedMs) { it.recordProvider(sample) }
+        synchronized(lock) {
+            if (!_state.value.active) return
+            recordEventLocked(
+                CompassDeepTraceEvent.ProviderMeasurement(
+                    atElapsedMs = sample.atElapsedMs,
+                    provider = sample.provider,
+                    headingDeg = sample.headingDeg,
+                    sourceSampleId = sample.sourceSampleId,
+                    sourceMeasurementAtElapsedMs = sample.sourceMeasurementAtElapsedMs,
+                    callbackArrivalAtElapsedMs = sample.callbackArrivalAtElapsedMs,
+                    processingAtElapsedMs = sample.processingAtElapsedMs,
+                    measurementDisposition = sample.measurementDisposition,
+                    accuracy = sample.accuracy,
+                    usable = sample.usable,
+                    provenance = sample.provenance,
+                ),
+            )
+            recordEventLocked(
+                CompassDeepTraceEvent.IntegrityDecision(
+                    atElapsedMs = sample.atElapsedMs,
+                    provider = sample.provider,
+                    sourceSampleId = sample.sourceSampleId,
+                    headingDeg = sample.headingDeg,
+                    liveHeadingErrorDeg = sample.liveHeadingErrorDeg,
+                    conservativeHeadingErrorDeg = sample.conservativeHeadingErrorDeg,
+                    trackingState = sample.trackingState,
+                    trackingReason = sample.trackingReason,
+                    relativeHeadingDeg = sample.relativeHeadingDeg,
+                    fusedRelativeDisagreementDeg = sample.fusedRelativeDisagreementDeg,
+                    targetHeadingDeg = sample.targetHeadingDeg,
+                    trusted = sample.trusted,
+                    quarantineActive = sample.quarantineActive,
+                    recoveryActive = sample.recoveryActive,
+                    relativeWitnessAvailable = sample.relativeWitnessAvailable,
+                    relativeWitnessSuppressed = sample.relativeWitnessSuppressed,
+                    unresolvedIndependentDisagreement = sample.unresolvedIndependentDisagreement,
+                    heldOutput = sample.heldOutput,
+                    provenance = sample.provenance,
+                ),
+            )
+        }
     }
 
     fun recordRenderSample(sample: CompassDeepTraceRenderSample) {
         recordAt(sample.atElapsedMs) { it.recordRender(sample) }
+        synchronized(lock) {
+            if (!_state.value.active) return
+            recordEventLocked(
+                CompassDeepTraceEvent.Render(
+                    atElapsedMs = sample.atElapsedMs,
+                    sourceSampleId = sample.sourceSampleId,
+                    targetHeadingDeg = sample.targetHeadingDeg,
+                    renderedHeadingDeg = sample.renderedHeadingDeg,
+                    mapRotationDeg = sample.mapRotationDeg,
+                    heldOutput = sample.heldOutput,
+                    provenance = sample.provenance,
+                    relativeMotionSample = sample.relativeMotionSample,
+                    coneSuppressed = sample.coneSuppressed,
+                ),
+            )
+        }
     }
 
     /** Stores compass lifecycle and integrity events while the optional trace is active. */
     fun recordTelemetryLine(line: String) {
         synchronized(lock) {
-            if (_state.value.active) appendLineLocked(line)
+            if (_state.value.active) {
+                appendLineLocked(line)
+                recordEventLocked(
+                    CompassDeepTraceEvent.Telemetry(
+                        atElapsedMs = SystemClock.elapsedRealtime(),
+                        line = line,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun recordMarker(
+        type: String,
+        detail: String = "",
+        atElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ) {
+        synchronized(lock) {
+            if (!_state.value.active) return
+            recordEventLocked(CompassDeepTraceEvent.Marker(atElapsedMs, type, detail))
+        }
+    }
+
+    fun recordUiConfidence(
+        provider: String,
+        quality: String,
+        accuracyColorsEnabled: Boolean,
+        provenance: CompassHeadingProvenance?,
+        atElapsedMs: Long = SystemClock.elapsedRealtime(),
+    ) {
+        synchronized(lock) {
+            if (!_state.value.active) return
+            recordEventLocked(
+                CompassDeepTraceEvent.UiConfidence(
+                    atElapsedMs = atElapsedMs,
+                    provider = provider,
+                    quality = quality,
+                    accuracyColorsEnabled = accuracyColorsEnabled,
+                    provenance = provenance,
+                ),
+            )
         }
     }
 
@@ -165,16 +285,29 @@ internal object CompassDeepTraceDiagnostics {
                 droppedLines = droppedLines,
                 lastStopReason = _state.value.lastStopReason,
                 lines = lines.toList(),
+                events = eventRing.snapshot(),
+                droppedEvents = eventRing.droppedEvents,
+                incident = eventRing.incidentSnapshot(SystemClock.elapsedRealtime()),
             )
         }
 
+    private fun recordEventLocked(event: CompassDeepTraceEvent) {
+        eventRing.record(event)
+    }
+
     private fun recordAt(
         atElapsedMs: Long,
+        registrationGeneration: Long? = null,
         record: (CompassDeepTraceWindowAccumulator) -> Unit,
     ) {
         var completedLine: String? = null
         synchronized(lock) {
-            if (!_state.value.active) return
+            if (
+                !_state.value.active ||
+                (registrationGeneration != null && registrationGeneration != sensorRegistrationGeneration)
+            ) {
+                return
+            }
             val window = currentWindow ?: CompassDeepTraceWindowAccumulator(atElapsedMs)
             if (atElapsedMs - window.startedAtElapsedMs >= WINDOW_DURATION_MS) {
                 completedLine = flushWindowLocked(atElapsedMs)
@@ -188,14 +321,24 @@ internal object CompassDeepTraceDiagnostics {
     private fun recordRawSensorSample(
         sensor: CompassDeepTraceRawSensor,
         values: FloatArray,
+        accuracy: Int,
         atElapsedMs: Long,
+        registrationGeneration: Long,
     ) {
         if (values.size < 3) return
+        val callbackAtMs = SystemClock.elapsedRealtime()
+        synchronized(lock) {
+            if (!_state.value.active || registrationGeneration != sensorRegistrationGeneration) return
+            magneticCalibrationTrace.record(sensor, values, accuracy, atElapsedMs, callbackAtMs)?.let { line ->
+                appendLineLocked(line)
+                recordEventLocked(CompassDeepTraceEvent.Telemetry(callbackAtMs, line))
+            }
+        }
         if (sensor == CompassDeepTraceRawSensor.GYROSCOPE) {
             val magnitude = sqrt(values[0] * values[0] + values[1] * values[1] + values[2] * values[2])
             if (magnitude.isFinite()) {
                 synchronized(lock) {
-                    if (_state.value.active) {
+                    if (_state.value.active && registrationGeneration == sensorRegistrationGeneration) {
                         gyroHistory.addLast(CompassDeepTraceGyroSample(atElapsedMs, magnitude))
                         while (
                             gyroHistory.firstOrNull()?.atElapsedMs ?: Long.MAX_VALUE <
@@ -207,7 +350,7 @@ internal object CompassDeepTraceDiagnostics {
                 }
             }
         }
-        recordAt(atElapsedMs) { window ->
+        recordAt(atElapsedMs, registrationGeneration) { window ->
             window.recordRawSensor(sensor, values[0], values[1], values[2])
         }
     }
@@ -247,5 +390,6 @@ private data class CompassDeepTraceGyroSample(
     val magnitudeRadPerSec: Float,
 )
 
-internal const val COMPASS_DEEP_TRACE_SCHEMA_VERSION = 2
+internal const val COMPASS_DEEP_TRACE_SCHEMA_VERSION = 5
+internal const val COMPASS_DEEP_TRACE_DECISION_EVENT_CAPACITY = 2_048
 private const val GYRO_HISTORY_MS = 3_000L
