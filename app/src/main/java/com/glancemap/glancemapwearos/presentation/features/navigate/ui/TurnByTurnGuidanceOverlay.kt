@@ -85,6 +85,7 @@ import com.glancemap.glancemapwearos.data.repository.normalizeTurnByTurnDashboar
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.GuidanceMode
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.GuidanceTerrainDirection
 import com.glancemap.glancemapwearos.presentation.features.navigate.guidance.TurnByTurnGuidanceState
+import com.glancemap.glancemapwearos.presentation.features.navigate.ui.guidanceElevationPage
 import com.glancemap.glancemapwearos.presentation.features.recording.dashboard.RecordingFullscreenPageShell
 import com.glancemap.glancemapwearos.presentation.features.settings.OptionPickerDialog
 import com.glancemap.glancemapwearos.presentation.ui.WearScreenSize
@@ -157,7 +158,8 @@ internal fun BoxScope.TurnByTurnGuidanceOverlay(
     }
     val dashboardSlots = normalizeTurnByTurnDashboardMetricSlots(dashboardMetricSlots)
     val dashboardPageCount = dashboardSlots.size / TURN_BY_TURN_DASHBOARD_PAGE_SLOT_COUNT
-    val expandedPageCount = dashboardPageCount + 1
+    val elevationPageAvailable = state.elevationProfile != null
+    val expandedPageCount = dashboardPageCount + 1 + if (elevationPageAvailable) 1 else 0
     LaunchedEffect(expandedPageCount) {
         expandedPageIndex = expandedPageIndex.coerceIn(0, expandedPageCount - 1)
     }
@@ -270,6 +272,12 @@ internal fun BoxScope.TurnByTurnGuidanceOverlay(
                             onVoiceGuidanceChange = onVoiceGuidanceChange,
                             onGuideBackToRoute = onGuideBackToRoute,
                             onLongPress = { showActionPrompt = true },
+                        )
+                    } else if (elevationPageAvailable && expandedPageIndex == dashboardPageCount + 1) {
+                        guidanceElevationPage(
+                            state = state,
+                            screenSize = screenSize,
+                            isMetric = isMetric,
                         )
                     } else {
                         val metricPageIndex = expandedPageIndex - 1

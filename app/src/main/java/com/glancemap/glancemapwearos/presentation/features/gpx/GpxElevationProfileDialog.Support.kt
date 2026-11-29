@@ -247,6 +247,7 @@ internal fun ElevationProfileChart(
     plotTopInset: Dp,
     plotBottomInset: Dp,
     modifier: Modifier = Modifier,
+    interactive: Boolean = true,
 ) {
     val backgroundColor = Color.White.copy(alpha = 0.22f)
     val gridColor = Color.White.copy(alpha = 0.14f)
@@ -261,8 +262,8 @@ internal fun ElevationProfileChart(
             selectionSampleIndexRange(samples = samples, viewport = viewport)
         }
 
-    Canvas(
-        modifier =
+    val chartModifier =
+        if (interactive) {
             modifier
                 .background(backgroundColor, RoundedCornerShape(10.dp))
                 .pointerInput(samples, viewport, selectionRange) {
@@ -302,8 +303,11 @@ internal fun ElevationProfileChart(
                             ),
                         )
                     }
-                },
-    ) {
+                }
+        } else {
+            modifier.background(backgroundColor, RoundedCornerShape(10.dp))
+        }
+    Canvas(modifier = chartModifier) {
         if (samples.size < 2) return@Canvas
 
         val minDistance = viewport.startDistance

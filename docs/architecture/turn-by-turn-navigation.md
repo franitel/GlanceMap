@@ -212,6 +212,8 @@ Expanded state:
 - shows remaining distance/ETA if available,
 - includes stop/close controls.
 
+The expanded overlay is paged: page 0 is the maneuver view, followed by configurable metric pages, then an optional read-only elevation page when the guided GPX has usable elevation. The elevation page reuses the GPX popup chart helpers and shows the curve plus done/remaining ascent and descent from the current route distance; it does not reuse or move `GpxElevationProfileDialog`. In recording + guidance mode the same page sits between guidance metrics and recording metric pages.
+
 Avoid audio in the first pass. Haptic cues are a better first Wear fit and already match the app style.
 
 ## GPX Screen Entry Point

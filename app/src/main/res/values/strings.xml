@@ -1221,6 +1221,8 @@
     <string name="navigation_could_not_update_the_route">"Could not update the route."</string>
     <string name="navigation_covered">"Covered"</string>
     <string name="navigation_current_altitude">"Current altitude"</string>
+    <string name="navigation_elevation_done">"Done"</string>
+    <string name="navigation_elevation_remaining">"To go"</string>
     <string name="navigation_descent">"Descent ↓"</string>
     <string name="navigation_distance_covered">"Distance covered"</string>
     <string name="navigation_downhill">"▼ Downhill %1$s"</string>
