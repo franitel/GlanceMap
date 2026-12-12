@@ -26,6 +26,9 @@ internal const val AUTO_PAUSE_PROLONGED_AFTER_MS = 60_000L
 internal const val AUTO_PAUSE_MIN_DISTANCE_M = 5f
 internal const val SCREEN_OFF_RECORDING_MAX_BATCH_DELAY_MS = 15_000L
 
+// A batched fix can be delivered up to a minute after its timestamp while the screen is off.
+internal const val RECORDING_SCREEN_OFF_FIX_MAX_AGE_MS = 60_000L
+
 internal const val HIGH_ACCURACY_BURST_DURATION = 8_000L
 internal const val HIGH_ACCURACY_BURST_INITIAL_DURATION = 4_000L
 internal const val HIGH_ACCURACY_BURST_INTERVAL = 1_000L

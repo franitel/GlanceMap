@@ -43,6 +43,7 @@ import com.glancemap.glancemapwearos.core.service.location.config.FIX_MAX_AGE_CO
 import com.glancemap.glancemapwearos.core.service.location.config.FIX_MAX_AGE_FINE_MAX_MS
 import com.glancemap.glancemapwearos.core.service.location.config.GpsSettingsState
 import com.glancemap.glancemapwearos.core.service.location.config.NOTIFICATION_ID
+import com.glancemap.glancemapwearos.core.service.location.config.RECORDING_SCREEN_OFF_FIX_MAX_AGE_MS
 import com.glancemap.glancemapwearos.core.service.location.config.TELEMETRY_SUMMARY_INTERVAL_MS
 import com.glancemap.glancemapwearos.core.service.location.config.TELEMETRY_TAG
 import com.glancemap.glancemapwearos.core.service.location.config.WAKE_BURST_START_DEBOUNCE_MS
@@ -60,7 +61,6 @@ import com.glancemap.glancemapwearos.core.service.location.model.attachGnssFixQu
 import com.glancemap.glancemapwearos.core.service.location.model.gnssFixQualityForFix
 import com.glancemap.glancemapwearos.core.service.location.model.isInteractive
 import com.glancemap.glancemapwearos.core.service.location.model.isNonInteractive
-import com.glancemap.glancemapwearos.core.service.location.model.resolveLocationTimingProfile
 import com.glancemap.glancemapwearos.core.service.location.notifications.LocationNotificationFactory
 import com.glancemap.glancemapwearos.core.service.location.policy.FixAcceptancePolicy
 import com.glancemap.glancemapwearos.core.service.location.policy.KeepAliveNotificationMode
@@ -729,6 +729,20 @@ class LocationService : Service() {
             }
         }
 
+        // When tracking turns on (app launch into tracking, or a recording session starting on an
+        // already-running service) we must not trust the in-memory applied-request cache: the OS
+        // can drop our location registration while the service sits idle (provider reset,
+        // app-idle stop) and the engine cannot observe that. Without a refresh the request is
+        // considered "already applied" and nothing is re-registered, so the first fixes never
+        // arrive. Force a refresh at the moment GPS is expected to start.
+        val trackingJustEnabled = trackingChanged && trackingEnabled
+        val recordingJustStarted =
+            !isRecordingRuntimeReason(previousRuntimeReason) &&
+                isRecordingRuntimeReason(latestRuntimeReason)
+        if (trackingJustEnabled || recordingJustStarted) {
+            engine.forceRequestRefresh()
+        }
+
         telemetry.logRuntimeStateApplied(
             screenState = screenState.name,
             trackingEnabled = trackingEnabled,
@@ -1342,14 +1356,30 @@ class LocationService : Service() {
         sourceMode: LocationSourceMode,
     ): FixAcceptancePolicy {
         val expectedIntervalMs = engine.currentRequestIntervalOr(_effectiveUpdateIntervalMs.value)
+        val recordingScreenOff = latestTrackingEnabled && latestScreenState.isNonInteractive
         val basePolicy =
             LocationFixPolicy.resolveAcceptancePolicy(
                 hasFinePermission = permissions.hasFinePermission,
                 hasCoarsePermission = permissions.hasCoarsePermission,
                 expectedIntervalMs = expectedIntervalMs,
-                minMaxAgeMs = BIND_CACHED_FIX_MIN_MAX_AGE_MS,
-                fineMaxAgeMs = FIX_MAX_AGE_FINE_MAX_MS,
-                coarseMaxAgeMs = FIX_MAX_AGE_COARSE_MAX_MS,
+                minMaxAgeMs =
+                    if (recordingScreenOff) {
+                        RECORDING_SCREEN_OFF_FIX_MAX_AGE_MS
+                    } else {
+                        BIND_CACHED_FIX_MIN_MAX_AGE_MS
+                    },
+                fineMaxAgeMs =
+                    if (recordingScreenOff) {
+                        RECORDING_SCREEN_OFF_FIX_MAX_AGE_MS
+                    } else {
+                        FIX_MAX_AGE_FINE_MAX_MS
+                    },
+                coarseMaxAgeMs =
+                    if (recordingScreenOff) {
+                        RECORDING_SCREEN_OFF_FIX_MAX_AGE_MS
+                    } else {
+                        FIX_MAX_AGE_COARSE_MAX_MS
+                    },
                 fineMaxAccuracyM = FINE_FIX_MAX_ACCURACY_M,
                 coarseMaxAccuracyM = COARSE_FIX_MAX_ACCURACY_M,
             )
@@ -1376,18 +1406,24 @@ class LocationService : Service() {
         )
     }
 
-    private fun strictFreshMaxAgeMs(): Long {
-        val expectedIntervalMs = engine.currentRequestIntervalOr(_effectiveUpdateIntervalMs.value)
-        return resolveLocationTimingProfile(expectedIntervalMs).strictFreshFixMaxAgeMs
-    }
+    private fun strictFreshMaxAgeMs(): Long =
+        LocationFixPolicy.recordingScreenOffFreshnessMaxAgeMs(
+            gpsIntervalMs = engine.currentRequestIntervalOr(_effectiveUpdateIntervalMs.value),
+            trackingEnabled = latestTrackingEnabled,
+            screenState = latestScreenState,
+        )
 
     private fun hardMaxAcceptedFixAgeMs(): Long =
-        when (engine.currentRuntimeModeOrNull()) {
-            LocationRuntimeMode.PASSIVE -> HARD_STALE_FIX_MAX_AGE_PASSIVE_MS
-            LocationRuntimeMode.INTERACTIVE,
-            LocationRuntimeMode.BURST,
-            null,
-            -> HARD_STALE_FIX_MAX_AGE_INTERACTIVE_MS
+        if (latestTrackingEnabled && latestScreenState.isNonInteractive) {
+            RECORDING_SCREEN_OFF_FIX_MAX_AGE_MS
+        } else {
+            when (engine.currentRuntimeModeOrNull()) {
+                LocationRuntimeMode.PASSIVE -> HARD_STALE_FIX_MAX_AGE_PASSIVE_MS
+                LocationRuntimeMode.INTERACTIVE,
+                LocationRuntimeMode.BURST,
+                null,
+                -> HARD_STALE_FIX_MAX_AGE_INTERACTIVE_MS
+            }
         }
 
     private fun updateGnssDiagnostics(enabled: Boolean) {

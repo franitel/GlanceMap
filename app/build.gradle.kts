@@ -92,7 +92,7 @@ android {
             providers
                 .gradleProperty("recordingWakeLockExperiment")
                 .map { it.toBooleanStrict() }
-                .orElse(false)
+                .orElse(true)
                 .get()
                 .toString(),
         )

@@ -22,7 +22,7 @@ class RecordingWakeLockExperimentTest {
         experiment.update(active = true, paused = false)
         assertTrue(lock.isHeld)
         assertEquals(1, lock.acquisitions)
-        assertEquals(1_800_000L, lock.timeoutMillis)
+        assertEquals(43_200_000L, lock.timeoutMillis)
         experiment.update(active = true, paused = true)
         assertFalse(lock.isHeld)
         experiment.update(active = true, paused = false)

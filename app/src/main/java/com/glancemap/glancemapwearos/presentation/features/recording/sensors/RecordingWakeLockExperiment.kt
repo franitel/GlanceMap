@@ -46,4 +46,4 @@ internal class RecordingWakeLockExperiment(
     }
 }
 
-private const val EXPERIMENT_TIMEOUT_MS = 30L * 60L * 1_000L
+private const val EXPERIMENT_TIMEOUT_MS = 12L * 60L * 60L * 1_000L

@@ -1,7 +1,10 @@
 package com.glancemap.glancemapwearos.core.service.location.policy
 
 import android.location.Location
+import com.glancemap.glancemapwearos.core.service.location.config.RECORDING_SCREEN_OFF_FIX_MAX_AGE_MS
 import com.glancemap.glancemapwearos.core.service.location.config.isKnownWatchGpsAccuracyFloor
+import com.glancemap.glancemapwearos.core.service.location.model.LocationScreenState
+import com.glancemap.glancemapwearos.core.service.location.model.isNonInteractive
 import com.glancemap.glancemapwearos.core.service.location.model.resolveLocationTimingProfile
 import kotlin.math.max
 
@@ -65,6 +68,19 @@ internal object LocationFixPolicy {
         val safeMultiplier = intervalMultiplier.coerceAtLeast(1L)
         val safeMinFreshAgeMs = minFreshAgeMs.coerceAtLeast(1_000L)
         return max(derivedMaxAgeMs, max(safeMinFreshAgeMs, safeIntervalMs * safeMultiplier))
+    }
+
+    fun recordingScreenOffFreshnessMaxAgeMs(
+        gpsIntervalMs: Long,
+        trackingEnabled: Boolean,
+        screenState: LocationScreenState,
+    ): Long {
+        val defaultMaxAgeMs = strictFreshFixMaxAgeMs(gpsIntervalMs)
+        return if (trackingEnabled && screenState.isNonInteractive) {
+            max(defaultMaxAgeMs, RECORDING_SCREEN_OFF_FIX_MAX_AGE_MS)
+        } else {
+            defaultMaxAgeMs
+        }
     }
 
     fun adaptAcceptanceForSourceMode(
